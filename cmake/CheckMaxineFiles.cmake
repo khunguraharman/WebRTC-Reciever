@@ -1,0 +1,5 @@
+foreach(variable MAXINE_DLL MAXINE_MODEL)
+  if(NOT EXISTS "${${variable}}" OR IS_DIRECTORY "${${variable}}")
+    message(FATAL_ERROR "Required Maxine file is missing: ${variable}=${${variable}}. Restore the external SDK installation and reconfigure CMake.")
+  endif()
+endforeach()

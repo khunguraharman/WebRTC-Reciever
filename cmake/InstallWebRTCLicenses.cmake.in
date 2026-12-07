@@ -1,0 +1,14 @@
+# Install-time generation keeps notices current without slowing down configure.
+set(webrtc_out "@CMAKE_BINARY_DIR@/webrtc/${CMAKE_INSTALL_CONFIG_NAME}")
+if(NOT EXISTS "${webrtc_out}/build.ninja")
+  message(FATAL_ERROR "Configure and build ${CMAKE_INSTALL_CONFIG_NAME} before installing.")
+endif()
+set(ENV{PATH} "@DEPOT_TOOLS_DIR@/@depot_python_dir@;@DEPOT_TOOLS_DIR@;$ENV{PATH}")
+set(ENV{DEPOT_TOOLS_WIN_TOOLCHAIN} "0")
+set(ENV{DEPOT_TOOLS_UPDATE} "0")
+execute_process(
+  COMMAND "@DEPOT_TOOLS_DIR@/@depot_python_dir@/python3.exe"
+    "@WEBRTC_SOURCE_DIR@/tools_webrtc/libs/generate_licenses.py"
+    --target :webrtc "${webrtc_out}" "${webrtc_out}"
+  WORKING_DIRECTORY "@WEBRTC_SOURCE_DIR@"
+  COMMAND_ERROR_IS_FATAL ANY)

@@ -1,0 +1,32 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "local-sdk-paths",
+      "hidden": true,
+      "cacheVariables": {
+        "CUDAToolkit_ROOT": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.3",
+        "CUDNN_ROOT": "C:/Program Files/NVIDIA/CUDNN/v9.29",
+        "MAXINE_ROOT": "C:/SDKs/Maxine",
+        "MAXINE_DLL": "C:/SDKs/Maxine/path/to/NVAudioEffects.dll",
+        "MAXINE_MODEL": "C:/SDKs/Maxine/path/to/ampere/denoiser_48k.trtpkg"
+      }
+    },
+    {
+      "name": "windows-local-release",
+      "inherits": ["local-sdk-paths", "windows-release"]
+    },
+    {
+      "name": "windows-local-debug",
+      "inherits": ["local-sdk-paths", "windows-debug"]
+    }
+  ],
+  "buildPresets": [
+    {"name": "windows-local-release", "configurePreset": "windows-local-release", "jobs": 12},
+    {"name": "windows-local-debug", "configurePreset": "windows-local-debug", "jobs": 12}
+  ],
+  "testPresets": [
+    {"name": "windows-local-release", "configurePreset": "windows-local-release", "output": {"outputOnFailure": true}},
+    {"name": "windows-local-debug", "configurePreset": "windows-local-debug", "output": {"outputOnFailure": true}}
+  ]
+}

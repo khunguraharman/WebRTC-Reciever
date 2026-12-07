@@ -67,3 +67,21 @@ CMakeUserPresets.json
 *.slnx
 *.vcxproj
 *.vcxproj.filters
+
+# Downloaded SDKs, models, and deployment output
+/.deps/
+/dist/
+/models/**/*.onnx
+/models/**/*.trtpkg
+/data/
+
+# gclient state around the tracked WebRTC source submodule
+/third_party/webrtc/.gclient_entries
+/third_party/webrtc/.gcs_entries
+/third_party/webrtc/.gclient_previous_sync_commits
+/third_party/webrtc/.gclient_previous_custom_vars
+/third_party/webrtc/.gclient_previous_custom_deps
+/third_party/webrtc/.gclient_previous_sync_on_branch
+/third_party/webrtc/.cmake-sync-revision
+/third_party/webrtc/.cipd/
+/third_party/webrtc/_gclient_*/

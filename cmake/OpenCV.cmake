@@ -1,0 +1,77 @@
+if(NOT EXISTS "${CMAKE_SOURCE_DIR}/third_party/opencv/CMakeLists.txt")
+  message(FATAL_ERROR "Initialize OpenCV with: git submodule update --init --recursive")
+endif()
+if(NOT EXISTS "${CMAKE_SOURCE_DIR}/third_party/opencv_contrib/modules/cudev/CMakeLists.txt")
+  message(FATAL_ERROR "Initialize opencv_contrib with: git submodule update --init --recursive")
+endif()
+# CUDA and cuDNN were resolved and validated by cmake/CUDA.cmake.
+set(WITH_CUDA ON CACHE BOOL "" FORCE)
+set(WITH_CUBLAS ON CACHE BOOL "" FORCE)
+set(WITH_CUDNN ON CACHE BOOL "" FORCE)
+set(OPENCV_DNN_CUDA ON CACHE BOOL "" FORCE)
+set(ENABLE_CUDA_FIRST_CLASS_LANGUAGE ON CACHE BOOL "" FORCE)
+set(CMAKE_CUDA_ARCHITECTURES "86" CACHE STRING "CUDA architectures (86 = RTX 3080)")
+set(OPENCV_EXTRA_MODULES_PATH "${CMAKE_SOURCE_DIR}/third_party/opencv_contrib/modules" CACHE PATH "" FORCE)
+set(WITH_NVCUVID OFF CACHE BOOL "" FORCE)
+set(WITH_NVCUVENC OFF CACHE BOOL "" FORCE)
+set(WITH_CUFFT OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(BUILD_LIST "core,imgproc,imgcodecs,highgui,dnn,objdetect,cudev" CACHE STRING "" FORCE)
+set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_PERF_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_opencv_apps OFF CACHE BOOL "" FORCE)
+set(BUILD_JAVA OFF CACHE BOOL "" FORCE)
+set(BUILD_opencv_python3 OFF CACHE BOOL "" FORCE)
+set(WITH_FFMPEG OFF CACHE BOOL "" FORCE)
+set(WITH_MSMF OFF CACHE BOOL "" FORCE)
+set(WITH_OPENCL OFF CACHE BOOL "" FORCE)
+set(WITH_IPP OFF CACHE BOOL "" FORCE)
+set(WITH_TIFF OFF CACHE BOOL "" FORCE)
+set(WITH_OPENJPEG OFF CACHE BOOL "" FORCE)
+set(WITH_OPENEXR OFF CACHE BOOL "" FORCE)
+set(WITH_WEBP OFF CACHE BOOL "" FORCE)
+set(WITH_JASPER OFF CACHE BOOL "" FORCE)
+set(WITH_AVIF OFF CACHE BOOL "" FORCE)
+set(CPU_DISPATCH "SSE4_1;AVX2" CACHE STRING "" FORCE)
+set(WITH_PROTOBUF ON CACHE BOOL "" FORCE)
+set(BUILD_PROTOBUF ON CACHE BOOL "" FORCE)
+set(BUILD_WITH_STATIC_CRT ON CACHE BOOL "" FORCE)
+set(OPENCV_GENERATE_SETUPVARS OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/opencv EXCLUDE_FROM_ALL)
+if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL "13.3")
+  target_compile_options(opencv_core PRIVATE
+    "$<$<COMPILE_LANGUAGE:CUDA>:--pre-include=${CMAKE_SOURCE_DIR}/cmake/compat/OpenCvCuda.cuh>")
+endif()
+file(READ "${CMAKE_BINARY_DIR}/cvconfig.h" receiver_opencv_config)
+if(NOT receiver_opencv_config MATCHES "#define HAVE_CUDA" OR
+   NOT receiver_opencv_config MATCHES "#define HAVE_CUDNN")
+  message(FATAL_ERROR "OpenCV CUDA/cuDNN detection failed; a CPU-only receiver is not supported.")
+endif()
+# CUDA 13 places its runtime DLLs under bin/x64; earlier SDKs use bin.
+file(GLOB RECEIVER_CUDA_RUNTIME_DLLS CONFIGURE_DEPENDS
+  "${CUDAToolkit_BIN_DIR}/cudart64*.dll" "${CUDAToolkit_BIN_DIR}/x64/cudart64*.dll"
+  "${CUDAToolkit_BIN_DIR}/cublas*.dll" "${CUDAToolkit_BIN_DIR}/x64/cublas*.dll"
+  "${CUDAToolkit_BIN_DIR}/npp*.dll" "${CUDAToolkit_BIN_DIR}/x64/npp*.dll"
+  "${CUDAToolkit_BIN_DIR}/nvrtc*.dll" "${CUDAToolkit_BIN_DIR}/x64/nvrtc*.dll"
+  "${CUDAToolkit_BIN_DIR}/nvJitLink*.dll" "${CUDAToolkit_BIN_DIR}/x64/nvJitLink*.dll")
+file(GLOB RECEIVER_CUDNN_RUNTIME_DLLS CONFIGURE_DEPENDS
+  "${CUDNN_RUNTIME_DIR}/cudnn*.dll")
+if(NOT RECEIVER_CUDA_RUNTIME_DLLS OR NOT RECEIVER_CUDNN_RUNTIME_DLLS)
+  message(FATAL_ERROR "CUDA/cuDNN runtime DLLs missing. Supply complete SDKs (CUDNN_ROOT selects cuDNN).")
+endif()
+list(APPEND RECEIVER_CUDA_RUNTIME_DLLS ${RECEIVER_CUDNN_RUNTIME_DLLS})
+function(receiver_stage_cuda target)
+  add_custom_command(TARGET ${target} POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${RECEIVER_CUDA_RUNTIME_DLLS} "$<TARGET_FILE_DIR:${target}>"
+    COMMAND_EXPAND_LISTS VERBATIM)
+endfunction()
+# WebRTC embeds protobuf-lite; OpenCV DNN embeds a different full protobuf.
+# Give the latter a private namespace to keep both static runtimes independent.
+target_compile_definitions(libprotobuf PRIVATE google=rover_opencv_google)
+target_compile_definitions(opencv_dnn PRIVATE google=rover_opencv_google)
+set(OpenCV_LIBS opencv_core opencv_imgproc opencv_imgcodecs opencv_highgui opencv_dnn opencv_objdetect)
+set(OpenCV_INCLUDE_DIRS "${CMAKE_BINARY_DIR}" "${CMAKE_SOURCE_DIR}/third_party/opencv/include")
+foreach(module core imgproc imgcodecs highgui dnn objdetect)
+  list(APPEND OpenCV_INCLUDE_DIRS "${CMAKE_SOURCE_DIR}/third_party/opencv/modules/${module}/include")
+endforeach()
