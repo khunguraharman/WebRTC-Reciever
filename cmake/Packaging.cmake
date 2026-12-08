@@ -1,12 +1,12 @@
 install(TARGETS receiver RUNTIME DESTINATION . COMPONENT Receiver)
 install(FILES ${RECEIVER_CUDA_RUNTIME_DLLS} DESTINATION . COMPONENT Receiver)
-if(EXISTS "${receiver_cudnn_root}/LICENSE")
-  install(FILES "${receiver_cudnn_root}/LICENSE" DESTINATION licenses RENAME CUDNN-LICENSE COMPONENT Receiver)
+if(EXISTS "${CUDNN_ROOT}/LICENSE")
+  install(FILES "${CUDNN_ROOT}/LICENSE" DESTINATION licenses RENAME CUDNN-LICENSE COMPONENT Receiver)
 endif()
 if(EXISTS "${CUDAToolkit_LIBRARY_ROOT}/EULA.txt")
   install(FILES "${CUDAToolkit_LIBRARY_ROOT}/EULA.txt" DESTINATION licenses RENAME CUDA-EULA.txt COMPONENT Receiver)
 endif()
-install(FILES "${CMAKE_BINARY_DIR}/config/default.ini" DESTINATION config COMPONENT Receiver)
+install(FILES "${CMAKE_BINARY_DIR}/config/receiver.ini" DESTINATION config COMPONENT Receiver)
 install(DIRECTORY models/vision DESTINATION models COMPONENT Receiver)
 install(FILES README.md DESTINATION . COMPONENT Receiver)
 install(FILES "${WEBRTC_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME WEBRTC-LICENSE COMPONENT Receiver)
@@ -26,6 +26,6 @@ install(FILES third_party/opencv/3rdparty/libjpeg-turbo/LICENSE.md
 install(FILES third_party/opencv/3rdparty/ittnotify/src/ittnotify/BSD-3-Clause.txt
         DESTINATION licenses/ittnotify COMPONENT Receiver)
 install(FILES third_party/maxine-api/nvAudioEffects.h DESTINATION licenses RENAME MAXINE-API-LICENSE.txt COMPONENT Receiver)
-install(FILES docs/deployment.md DESTINATION docs COMPONENT Receiver)
-# Maxine remains in the external installation referenced by the configuration.
+install(FILES docs/deployment.md docs/broadcast-protocol.md DESTINATION docs COMPONENT Receiver)
+# Maxine remains in the external installation referenced by the runtime INI.
 unset(MAXINE_RUNTIME_DIR CACHE)

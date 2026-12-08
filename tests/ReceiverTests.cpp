@@ -1,6 +1,7 @@
 #include <roverreceiver/core/BoundedQueue.hpp>
 #include <roverreceiver/core/Config.hpp>
 #include <roverreceiver/audio/AudioFormatAdapter.hpp>
+#include <roverreceiver/audio/AudioPipeline.hpp>
 #include <roverreceiver/maxine/MaxineDenoiser.hpp>
 #include <roverreceiver/vision/FaceRecognizer.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -92,11 +93,40 @@ int main(int argc, char** argv) {
             auto pcm = roverreceiver::AudioFormatAdapter::Pcm16(floats);
             Require(pcm[0] == -32768 && pcm[1] == -16384 && pcm[2] == 16384 && pcm[3] == 32767, "PCM clipping incorrect");
             TempFile config;
+            { std::ofstream out(config.path); out << "denoise=false\n"; }
+            MustThrow([&] { roverreceiver::Config::Load(config.path); });
+            { std::ofstream out(config.path); out << "denoise=true\n"; }
+            roverreceiver::Config::Load(config.path); // Existing processed-only configurations remain valid.
+            size_t published = 0;
+            {
+                roverreceiver::Config missingModel;
+                missingModel.playback = false;
+                roverreceiver::AudioPipeline pipeline(missingModel, [&](std::span<const int16_t>) { ++published; });
+                roverreceiver::AudioBlock input;
+                input.frames = 480; input.channels = 1; input.sampleRate = 48000;
+                pipeline.Submit(input);
+                MustThrow([&] { pipeline.WaitReady(); });
+                Require(!pipeline.Error().empty(), "Missing Maxine model must fail audio initialization");
+            }
+            Require(published == 0, "Unprocessed audio was published after model initialization failed");
             { std::ofstream out(config.path); out << "sender=192.168.68.61\nsignaling_port=8080\ndetector_model=models/test.onnx\n"; }
             auto loaded = roverreceiver::Config::Load(config.path);
             Require(loaded.sender == "192.168.68.61" && loaded.detectorModel == config.path.parent_path() / "models/test.onnx", "Configuration/path resolution failed");
+            { std::ofstream out(config.path); out << "maxine_root=sdk\nmaxine_dll=sdk/bin/NVAudioEffects.dll\nmaxine_model=sdk/models/denoiser.trtpkg\n"; }
+            loaded = roverreceiver::Config::Load(config.path);
+            Require(loaded.maxineRoot == config.path.parent_path() / "sdk" &&
+                    loaded.maxineDll == config.path.parent_path() / "sdk/bin/NVAudioEffects.dll" &&
+                    loaded.maxineModel == config.path.parent_path() / "sdk/models/denoiser.trtpkg",
+                    "Runtime Maxine path resolution failed");
             { std::ofstream out(config.path); out << "signaling_port=70000\n"; }
             MustThrow([&] { roverreceiver::Config::Load(config.path); });
+            { std::ofstream out(config.path); out << "broadcast=false\nbroadcast_bind=127.0.0.1\nbroadcast_port=0\nbroadcast_max_clients=2\n"; }
+            loaded = roverreceiver::Config::Load(config.path);
+            Require(!loaded.broadcast && loaded.broadcastPort == 0 && loaded.broadcastMaxClients == 2 && loaded.broadcastBind == "127.0.0.1", "Broadcast configuration failed");
+            for (const auto* text : {"broadcast_port=65536\n", "broadcast_max_clients=0\n", "broadcast_max_clients=17\n", "broadcast_bind=127.0.0.256\n", "broadcast_bind=127.0.0.1.\n", "broadcast_bind=\n"}) {
+                { std::ofstream out(config.path); out << text; }
+                MustThrow([&] { roverreceiver::Config::Load(config.path); });
+            }
             { std::ofstream out(config.path); out << "preview=maybe\n"; }
             MustThrow([&] { roverreceiver::Config::Load(config.path); });
             { std::ofstream out(config.path); out << "unknown_setting=true\n"; }

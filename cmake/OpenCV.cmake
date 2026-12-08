@@ -58,7 +58,7 @@ file(GLOB RECEIVER_CUDA_RUNTIME_DLLS CONFIGURE_DEPENDS
 file(GLOB RECEIVER_CUDNN_RUNTIME_DLLS CONFIGURE_DEPENDS
   "${CUDNN_RUNTIME_DIR}/cudnn*.dll")
 if(NOT RECEIVER_CUDA_RUNTIME_DLLS OR NOT RECEIVER_CUDNN_RUNTIME_DLLS)
-  message(FATAL_ERROR "CUDA/cuDNN runtime DLLs missing. Supply complete SDKs (CUDNN_ROOT selects cuDNN).")
+  message(FATAL_ERROR "CUDA/cuDNN runtime DLLs missing. Supply complete SDKs (check CMakeUserPresets.json).")
 endif()
 list(APPEND RECEIVER_CUDA_RUNTIME_DLLS ${RECEIVER_CUDNN_RUNTIME_DLLS})
 function(receiver_stage_cuda target)

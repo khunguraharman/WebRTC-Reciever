@@ -1,15 +1,14 @@
-set(modes explicit auto_cudnn invalid_cuda invalid_cudnn)
+set(modes explicit missing_cuda missing_cudnn invalid_cuda invalid_cudnn invalid_library invalid_runtime)
 foreach(mode IN LISTS modes)
   execute_process(COMMAND "${CMAKE_COMMAND}"
     -S "${RECEIVER_ROOT}/tests/cuda-sdk" -B "${TEST_BINARY_DIR}/${mode}" -G Ninja
     "-DCMAKE_CXX_COMPILER=${HOST_COMPILER}" "-DCUDAToolkit_ROOT=${TOOLKIT_ROOT}"
-    "-DRECEIVER_ROOT=${RECEIVER_ROOT}" "-DSDK_ROOT=${SDK_ROOT}" "-DMODE=${mode}"
+    "-DCUDNN_INCLUDE_DIR=${SDK_INCLUDE_DIR}" "-DCUDNN_LIBRARY=${SDK_LIBRARY}"
+    "-DCUDNN_RUNTIME_DIR=${SDK_RUNTIME_DIR}" "-DRECEIVER_ROOT=${RECEIVER_ROOT}" "-DSDK_ROOT=${SDK_ROOT}" "-DMODE=${mode}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
   set(expected_error "")
-  if(mode STREQUAL "invalid_cuda")
-    set(expected_error "does not contain bin/nvcc.exe")
-  elseif(mode STREQUAL "invalid_cudnn")
-    set(expected_error "No compatible existing cuDNN SDK found")
+  if(mode MATCHES "^(missing|invalid)_")
+    set(expected_error "CMakeUserPresets.json")
   endif()
   if(expected_error)
     if(result STREQUAL "0" OR NOT "${output}${error}" MATCHES "${expected_error}")

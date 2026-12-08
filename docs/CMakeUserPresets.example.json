@@ -7,6 +7,9 @@
       "cacheVariables": {
         "CUDAToolkit_ROOT": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.3",
         "CUDNN_ROOT": "C:/Program Files/NVIDIA/CUDNN/v9.29",
+        "CUDNN_INCLUDE_DIR": "C:/Program Files/NVIDIA/CUDNN/v9.29/include/13.5",
+        "CUDNN_LIBRARY": "C:/Program Files/NVIDIA/CUDNN/v9.29/lib/13.5/x64/cudnn.lib",
+        "CUDNN_RUNTIME_DIR": "C:/Program Files/NVIDIA/CUDNN/v9.29/bin/13.5/x64",
         "MAXINE_ROOT": "C:/SDKs/Maxine",
         "MAXINE_DLL": "C:/SDKs/Maxine/path/to/NVAudioEffects.dll",
         "MAXINE_MODEL": "C:/SDKs/Maxine/path/to/ampere/denoiser_48k.trtpkg"

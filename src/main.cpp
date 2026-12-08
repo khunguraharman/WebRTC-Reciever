@@ -23,20 +23,21 @@ std::filesystem::path DefaultConfig() {
     if (!count || count >= buffer.size()) throw std::runtime_error("Cannot locate executable");
     auto exe = std::filesystem::path(std::wstring(buffer.data(), count)).parent_path();
     for (auto parent = exe; !parent.empty(); parent = parent.parent_path()) {
-        if (std::filesystem::is_regular_file(parent / "config/default.ini")) return parent / "config/default.ini";
+        if (std::filesystem::is_regular_file(parent / "config/receiver.ini")) return parent / "config/receiver.ini";
         if (parent == parent.parent_path()) break;
     }
-    return std::filesystem::current_path() / "config/default.ini";
+    return std::filesystem::current_path() / "config/receiver.ini";
 }
 void Help() {
     std::cout << "RoverReceiver (Windows x64)\n"
         "  receiver.exe [--config FILE] [--sender HOST] [--signaling-port PORT]\n"
-        "               [--no-audio] [--no-denoise] [--no-playback] [--no-preview]\n"
-        "               [--duration SECONDS]\n"
+        "               [--no-audio] [--no-playback] [--no-preview]\n"
+        "               [--no-broadcast] [--broadcast-port PORT] [--duration SECONDS]\n"
         "  receiver.exe --self-test       Test WebRTC negotiation without contacting the Rover\n"
         "  receiver.exe --check-models    Exercise YuNet and SFace on CUDA\n"
         "Default Rover: 192.168.68.61:8080. Q/Escape or Ctrl+C stops reception.\n"
-        "Maxine is required unless --no-audio or --no-denoise is explicitly selected.\n";
+        "Processed WebRTC signaling: http://192.168.68.68:8081/offer (up to 4 clients).\n"
+        "Maxine processing is required whenever audio is enabled.\n";
 }
 struct Ssl {
     Ssl() {
@@ -78,11 +79,15 @@ int main(int argc, char** argv) {
                 const auto text = value(); size_t used = 0; const int port = std::stoi(text, &used);
                 if (used != text.size() || port < 1 || port > 65535) throw std::runtime_error("Invalid signaling port");
                 config.signalingPort = static_cast<unsigned short>(port);
+            } else if (arg == "--broadcast-port") {
+                const auto text = value(); size_t used = 0; const int port = std::stoi(text, &used);
+                if (used != text.size() || port < 0 || port > 65535) throw std::runtime_error("Invalid broadcast port");
+                config.broadcastPort = static_cast<unsigned short>(port);
             } else if (arg == "--duration") {
                 const auto text = value(); size_t used = 0; duration = std::stoi(text, &used);
                 if (used != text.size() || duration < 1) throw std::runtime_error("Duration must be positive seconds");
             } else if (arg == "--no-audio") config.audio = false;
-            else if (arg == "--no-denoise") config.denoise = false;
+            else if (arg == "--no-broadcast") config.broadcast = false;
             else if (arg == "--no-playback") config.playback = false;
             else if (arg == "--no-preview") config.preview = false;
             else if (arg != "--check-models") throw std::runtime_error("Unknown option: " + arg);

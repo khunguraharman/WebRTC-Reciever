@@ -35,7 +35,7 @@ MaxineDenoiser::MaxineDenoiser(const std::filesystem::path& dll, const std::file
                              const std::filesystem::path& sdkRoot)
     : impl_(std::make_unique<Impl>()) {
     if (!std::filesystem::is_regular_file(dll) || !std::filesystem::is_regular_file(model))
-        throw std::runtime_error("Maxine runtime/model missing. Configure maxine_dll and maxine_model, or explicitly use --no-denoise for development.");
+        throw std::runtime_error("Maxine runtime/model missing. Configure maxine_root, maxine_dll and maxine_model in the runtime INI, or use --no-audio.");
     const auto runtimeRoot = sdkRoot.empty() ? std::filesystem::absolute(dll).parent_path()
                                             : std::filesystem::absolute(sdkRoot);
     if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS))

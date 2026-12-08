@@ -4,12 +4,15 @@
 #include <roverreceiver/core/Config.hpp>
 #include <atomic>
 #include <condition_variable>
+#include <functional>
+#include <span>
 #include <mutex>
 #include <thread>
 namespace roverreceiver {
 class AudioPipeline {
 public:
-    explicit AudioPipeline(const Config&);
+    using Output = std::function<void(std::span<const int16_t>)>;
+    explicit AudioPipeline(const Config&, Output output = {});
     ~AudioPipeline();
     void Submit(AudioBlock block);
     void WaitReady();
@@ -21,6 +24,7 @@ public:
 private:
     void Work();
     Config config_;
+    Output output_;
     BoundedQueue<AudioBlock, 6> queue_;
     mutable std::mutex mutex_;
     std::condition_variable ready_;

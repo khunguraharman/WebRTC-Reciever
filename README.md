@@ -19,11 +19,13 @@ Initialize the pinned source submodules once, or clone with `--recurse-submodule
 git -c core.longpaths=true submodule update --init --recursive
 ```
 
-SDK installations are detected as described in [OpenCV CUDA](#opencv-cuda) and
-[Maxine installation](#maxine-installation). Maxine is required at configuration
-and build time; install it before configuring.
-Select **Windows x64 Debug** (`windows-debug`) or **Windows x64 Release**
-(`windows-release`), configure, and build the `receiver` target using the IDE.
+Copy `docs/CMakeUserPresets.example.json` to `CMakeUserPresets.json` at the
+repository root and edit the CUDA, cuDNN, and Maxine paths for your machine.
+This file is ignored by Git. SDK paths are explicit; CMake does not search
+installed versions, environment variables, or the Windows registry.
+Maxine is required at configuration and build time; install it before configuring.
+Select `windows-local-debug` or `windows-local-release`, configure, and build
+the `receiver` target using the IDE.
 Choose `receiver.exe` as the startup target. Outputs are separate:
 `build/debug/bin/receiver.exe` and `build/release/bin/receiver.exe`.
 Use the IDE's CTest integration to run the tests; building does not run them.
@@ -47,12 +49,12 @@ optimization, and uses the debug CRT and STL iterator checks.
 Equivalent commands from an x64 Visual Studio developer prompt:
 
 ```bat
-cmake --preset windows-debug
-cmake --build --preset windows-debug
-ctest --preset windows-debug
+cmake --preset windows-local-debug
+cmake --build --preset windows-local-debug
+ctest --preset windows-local-debug
 ```
 
-Replace `windows-debug` with `windows-release` for Release.
+Replace `windows-local-debug` with `windows-local-release` for Release.
 Both build presets use 12 parallel jobs. `WEBRTC_BUILD_JOBS` controls the separate
 WebRTC Ninja process; adjust it in a configure preset or override with
 `-DWEBRTC_BUILD_JOBS=N`. Override the
@@ -78,46 +80,27 @@ CUDA is required for both vision networks. Install a CUDA Toolkit and a compatib
 cuDNN development package on the computer. The repository uses those existing
 installations; it does not download cuDNN or require a `.deps` folder.
 
-The standard presets automatically select the newest complete installed CUDA
-Toolkit and a compatible cuDNN package. No personal preset file is required.
-From an x64 Visual Studio developer prompt:
+Set these cache variables in the `local-sdk-paths` preset in
+`CMakeUserPresets.json`:
 
-```bat
-cmake --preset windows-release
-cmake --build --preset windows-release
-ctest --preset windows-release
-```
+- `CUDAToolkit_ROOT`: CUDA Toolkit directory containing `bin/nvcc.exe`.
+- `CUDNN_ROOT`: cuDNN SDK root, used to include its license in the install.
+- `CUDNN_INCLUDE_DIR`: directory containing `cudnn.h`.
+- `CUDNN_LIBRARY`: full path to `cudnn.lib`.
+- `CUDNN_RUNTIME_DIR`: directory containing the cuDNN runtime DLLs.
 
-CUDA discovery checks the standard NVIDIA toolkit directories, `CUDA_PATH`, and
-`nvcc` on `PATH`, comparing installed version numbers rather than alphabetical
-directory names. Incomplete installations without a compiler, runtime headers,
-and import library are skipped. cuDNN discovery tries installed versions under
-`C:/Program Files/NVIDIA/CUDNN/v*` newest first, followed by the selected CUDA
-root, `CUDNN_ROOT`/`CUDNN_PATH` environment variables and `CMAKE_PREFIX_PATH`.
-Its compile/load probe checks that the package matches the CUDA major version.
+Specify the actual cuDNN directories, including any per-CUDA version folders
+(for example `include/13.5`, `lib/13.5/x64`, and `bin/13.5/x64`). Explicit paths
+also support flat SDK layouts without discovery logic. CUDA and cuDNN must be
+compatible; CMake checks files, OpenCV checks headers/libraries, and the vision
+tests check runtime compatibility. No cuDNN compile/load probe runs at configure time.
 
-To pin either SDK or select a nonstandard location, override its cache variable:
-
-```bat
-cmake --preset windows-release -DCUDAToolkit_ROOT="C:/SDKs/CUDA/v13.3" -DCUDNN_ROOT="C:/SDKs/cuDNN/v9.29"
-```
-
-Explicit overrides take priority and fail clearly if invalid; they do not fall
-back to another installation. Both flat layouts (`include`, `lib/x64`, `bin`
-or `bin/x64`) and NVIDIA's per-CUDA layouts (`include/13.5`, `lib/13.5/x64`,
-`bin/13.5/x64`) are supported. CUDA and cuDNN must use the same CUDA major version.
-CMake compiles and loads a small cuDNN probe before setting up WebRTC; an invalid
-or incompatible SDK stops configuration with the checked paths and instructions.
-Missing compatible installations stop configuration before WebRTC setup.
-
-Use the CMake bundled with Visual Studio for CUDA 13's toolkit layout. Set the
-same optional overrides in the IDE, or copy
-`docs/CMakeUserPresets.example.json` to `CMakeUserPresets.json` at the repository
-root to keep optional SDK overrides locally. That file is ignored by Git. The example
-provides Debug and Release configure/build/test presets. When changing CUDA
-compiler installations (including discovery of a newer toolkit), use a fresh build directory (or the IDE's delete-cache
-and reconfigure action); CMake caches its compiler choice. A full SDK needs
-headers and import libraries as well as runtime DLLs.
+Use the CMake bundled with Visual Studio for CUDA 13's toolkit layout.
+The local presets inherit the shared `windows-debug` and `windows-release`
+build settings and provide matching configure/build/test presets. When changing
+CUDA compiler installations, use a fresh build directory or the IDE's delete-cache
+and reconfigure action; CMake caches its compiler choice. A full SDK needs headers
+and import libraries as well as runtime DLLs.
 
 `CMAKE_CUDA_ARCHITECTURES` defaults to `86` for the RTX 3080. Override it when
 targeting other GPUs, for example `-DCMAKE_CUDA_ARCHITECTURES="86;89"`. The pinned
@@ -156,63 +139,40 @@ may require an NGC account/API key; follow the instructions shipped with that
 release because script arguments differ between SDK releases. Do not put keys
 in repository files or CMake presets.
 
-Set the installation root in your environment, then configure from an x64
-Visual Studio developer PowerShell:
+Set `MAXINE_ROOT`, `MAXINE_DLL`, and `MAXINE_MODEL` in `CMakeUserPresets.json`.
+Use the external installation root, the full path to `NVAudioEffects.dll`, and
+the full path to the 48-kHz mono denoiser `.trtpkg` matching your GPU and SDK
+release. Both files must be within `MAXINE_ROOT`. The example preset shows all
+three settings; replace its example DLL/model paths with actual files.
 
-```powershell
-$env:AFX_SDK_ROOT = "C:/SDKs/Maxine"
-cmake --preset windows-release
+CMake checks these exact paths and each build rechecks the files' presence.
+The real integration tests validate SDK/driver/model compatibility:
+
+```bat
+cmake --preset windows-local-release
+cmake --build --preset windows-local-release
+ctest --preset windows-local-release -R "maxine_runtime|media_loopback"
 ```
 
-To persist that root for future terminals/IDE launches:
-
-```powershell
-[Environment]::SetEnvironmentVariable("AFX_SDK_ROOT", "C:/SDKs/Maxine", "User")
-```
-
-CMake reads the process environment first, then saved Windows user/system
-environment values, so an already-open IDE can discover the installation too.
-Alternatively use
-`-DMAXINE_ROOT=C:/SDKs/Maxine` or an ignored `CMakeUserPresets.json` (see
-`docs/CMakeUserPresets.example.json`). The legacy `NVAFX_SDK_DIR` environment
-variable is also accepted. `MAXINE_ROOT` takes precedence over environment roots.
-
-No personal presets file is required. If multiple models are installed, set the
-user environment variable `MAXINE_MODEL` to the full path of the selected
-48-kHz `.trtpkg` file. CMake uses it when the `MAXINE_MODEL` cache override is
-empty. The standard `windows-release` and `windows-debug` presets then work
-without local preset files.
-
-CMake searches recursively for `NVAudioEffects.dll` and a denoiser model whose
-filename contains `48k`. When multiple versions/architectures/models exist,
-select the intended files explicitly; CMake does not guess:
-
-```powershell
-cmake --preset windows-release `
-  -DMAXINE_ROOT=C:/SDKs/Maxine `
-  -DMAXINE_DLL=C:/SDKs/Maxine/path/to/NVAudioEffects.dll `
-  -DMAXINE_MODEL=C:/SDKs/Maxine/path/to/ampere/denoiser_48k.trtpkg
-cmake --build --preset windows-release
-ctest --preset windows-release -R 'maxine_runtime|media_loopback'
-```
-
-Replace the example DLL/model paths with actual files. Configuration fails if
-they are missing, and each build rechecks their presence. File discovery does
-not establish SDK/driver/model compatibility: the real integration tests must
-pass before deployment. They exercise the existing `NvAFX_*` interface; a release
-with an incompatible interface/model will fail rather than silently bypass it.
+The tests exercise the existing `NvAFX_*` interface; a release with an
+incompatible interface/model will fail rather than silently bypass it.
 
 The installation stays outside the repository. CMake generates
-`build/<preset>/config/default.ini` for deployment and
+`build/<preset>/config/receiver.ini` for deployment and
 `build/<preset>/config/build.ini` for development. Building `receiver` copies the
-development config beside the executable under `bin/config/default.ini`. These
-contain absolute `maxine_root`, `maxine_dll`, and `maxine_model` paths. The source
-`config/default.ini` is a CMake template, not a runnable configuration. Run
+development config beside the executable under `bin/config/receiver.ini`. These
+contain runtime `maxine_root`, `maxine_dll`, and `maxine_model` paths. CMake
+initializes these from the configured SDK paths; they can be changed in the INI
+for a different runtime installation without rebuilding. The tracked
+`config/sample.ini` uses generic `C:/SDKs/Maxine` paths and is the source of
+default settings. Generated configurations use the Rover's fixed sender address,
+`192.168.68.61`. Set `RECEIVER_BROADCAST_BIND` in `CMakeUserPresets.json` to
+override the sample's `0.0.0.0` listener address for this computer. Run
 `receiver.exe` without `--config` to use the generated configuration beside it.
 For a custom configuration, copy `config/sample.ini` to `config/local.ini`, edit
-the sender and example Maxine paths, then run from the checkout:
+the sender and generic Maxine paths, then run from the checkout:
 `build\release\bin\receiver.exe --config config\local.ini`.
-`config/local.ini` is ignored by Git so personal paths stay local.
+`config/local.ini` is ignored by Git.
 No Maxine DLLs/models are copied into
 the checkout or install package. CUDA alone is not the Maxine runtime.
 
@@ -239,23 +199,25 @@ The default Rover is **192.168.68.61:8080**. Start RoverVision on the Rover firs
 Press Q/Escape in the preview or Ctrl+C to stop. Receiver UDP ports are
 **51000-51100**; RoverVision currently uses **50000-50100** on the sender.
 Allow the executable through Windows Firewall on the private LAN when prompted.
-This receiver creates no local HTTP server. The Rover's signaling is unauthenticated;
-use the trusted LAN described by RoverVision's protocol.
+Processed output is available through the local HTTP/WebRTC signaling server on TCP **8081**
+and UDP **51200-51300**. The Rover and client signaling endpoints are
+unauthenticated; use a trusted LAN.
 
 Options:
 
 ```bat
 receiver.exe --sender 192.168.68.61 --signaling-port 8080
-receiver.exe --config C:\Rover\config\default.ini
-receiver.exe --no-denoise
+receiver.exe --config C:\Rover\config\receiver.ini
 receiver.exe --no-audio
 receiver.exe --no-preview --no-playback --duration 10
+receiver.exe --broadcast-port 8081
+receiver.exe --no-broadcast
 receiver.exe --self-test
 receiver.exe --check-models
 ```
 
-`--no-denoise` explicitly plays raw decoded audio for development; it never
-silently bypasses Maxine. `--no-audio` requests video only. Default startup fails
+Maxine processing is required whenever audio is enabled. `--no-audio` requests
+video only. Startup fails
 clearly if required Maxine/model files are absent. `--self-test` exercises native
 WebRTC offer generation without contacting the Rover. `--check-models` exercises
 both vision networks on CUDA and reports the GPU. Neither proves live Rover
@@ -263,9 +225,46 @@ integration or real Maxine denoising.
 
 Configuration is INI, with strict `key=value` entries. Relative paths are resolved
 against the configuration file's directory. The executable locates the adjacent
-generated `config/default.ini`.
+generated `config/receiver.ini`.
 WebRTC failure or video inactivity beyond `timeout_seconds` exits with an error;
 restart the receiver to reconnect.
+
+## Broadcast the processed output
+
+Broadcasting starts with the receiver by default. The client application lives
+in a separate project and connects through the signaling API at
+`http://192.168.68.68:8081/offer`. This application does not serve a player
+or web interface. See [the broadcast protocol](docs/broadcast-protocol.md) for
+the offer/answer and session lifecycle contract.
+
+Each client gets a WebRTC connection with VP8 video and Opus audio. Face boxes,
+identity labels, and processing statistics are included in the outgoing frames.
+Audio is the mono 48-kHz output after Maxine; unprocessed audio cannot be broadcast.
+`--no-audio` broadcasts video only. `--no-preview` and `--no-playback`
+only disable local display/speaker output; broadcasting continues.
+
+The INI settings are:
+
+```ini
+broadcast=true
+broadcast_bind=192.168.68.68
+broadcast_port=8081
+broadcast_max_clients=4
+```
+
+`broadcast_bind` defaults to this PC's reserved LAN address, `192.168.68.68`.
+Use `127.0.0.1` for local-only signaling. Port `0` chooses a free TCP port, printed at startup.
+`broadcast_max_clients` accepts 1-16; the default is four. Each client adds encoding
+and network cost. `--no-broadcast` disables the server. Allow inbound TCP 8081
+and UDP 51200-51300 through the receiver's private-network firewall, alongside
+the existing Rover receive ports. Host ICE candidates support direct LAN
+connections; STUN/TURN and Internet relay configuration are not included.
+
+For a native/custom client, see [the broadcast protocol](docs/broadcast-protocol.md).
+The receiver answers a client offer; there is no separate streaming server.
+Clients can disconnect and reconnect while Rover reception continues. Sessions
+that fail to connect or remain disconnected are reclaimed after 30 seconds.
+The client must close its PeerConnection and DELETE its session when finished.
 
 ## Face enrollment
 
@@ -295,8 +294,9 @@ downmixes, assembles model frames, denoises, and submits 10-ms PCM blocks for
 Windows playback. Queue overflow drops old blocks, resets denoiser state, and
 discards partial blocks to avoid accumulating latency. Drops and processing times
 are reported every two seconds. Vision processing time is not capture-to-result
-latency. Preview and audio have independent timelines; synchronized A/V playback
-and recording are not implemented in this version.
+latency. Outgoing audio and video share a WebRTC stream and local clock. Processing and
+queue drops can introduce differing delays; source capture synchronization and
+recording are not implemented in this version.
 
 ## Package
 
@@ -306,8 +306,9 @@ cmake --install build/release --prefix dist/RoverReceiver --component Receiver
 
 This stages `dist/RoverReceiver` with `receiver.exe`, configuration, face models,
 and license notices. Maxine is referenced through absolute installation paths.
-Install the matching Maxine package on each production machine and update those
-paths if necessary; see `docs/deployment.md`. The build dependency checkout is not shipped.
+Install the matching Maxine package on each production machine at those paths,
+or update the installed INI paths; see `docs/deployment.md`.
+The build dependency checkout is not shipped.
 
 Headers live in `include/roverreceiver`; implementations live in matching `src`
 subfolders. See `docs/architecture.md` and `docs/rovervision-protocol.md`.

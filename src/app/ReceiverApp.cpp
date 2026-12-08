@@ -2,6 +2,7 @@
 #include <roverreceiver/audio/AudioPipeline.hpp>
 #include <roverreceiver/video/VideoPipeline.hpp>
 #include <roverreceiver/webrtc/WebRtcReceiver.hpp>
+#include <roverreceiver/webrtc/WebRtcBroadcaster.hpp>
 #include <roverreceiver/signaling/RoverOfferClient.hpp>
 #include <opencv2/highgui.hpp>
 #include <chrono>
@@ -27,9 +28,22 @@ void ReceiverApp::SelfTest() {
 }
 int ReceiverApp::Run(const Config& config, const std::atomic<bool>& stop, int durationSeconds) {
     config.Validate();
-    VideoPipeline video(config);
+    // Outlives both workers: their output callbacks can publish until they stop.
+    std::unique_ptr<WebRtcBroadcaster> broadcast;
+    if (config.broadcast) broadcast = std::make_unique<WebRtcBroadcaster>(config);
+    VideoPipeline video(config, broadcast ? VideoPipeline::Output([&](const webrtc::VideoFrame& frame) {
+        broadcast->PublishVideo(frame);
+    }) : VideoPipeline::Output{});
     std::unique_ptr<AudioPipeline> audio;
-    if (config.audio) { audio = std::make_unique<AudioPipeline>(config); audio->WaitReady(); }
+    if (config.audio) {
+        audio = std::make_unique<AudioPipeline>(config, broadcast ? AudioPipeline::Output([&](std::span<const int16_t> pcm) {
+            broadcast->PublishAudio(pcm);
+        }) : AudioPipeline::Output{});
+        audio->WaitReady();
+    }
+    if (broadcast) std::cout << "Processed WebRTC signaling: http://"
+        << (config.broadcastBind == "0.0.0.0" ? "<this-PC-LAN-IP>" : config.broadcastBind)
+        << ':' << broadcast->Port() << "/offer (POST application/sdp)\n";
     VideoSink videoSink([&](const webrtc::VideoFrame& f) { video.Submit(f); });
     AudioSink audioSink([&](AudioBlock b) { if (audio) audio->Submit(std::move(b)); });
     // Declared last: stops callbacks before sinks and workers are destroyed.
@@ -47,6 +61,7 @@ int ReceiverApp::Run(const Config& config, const std::atomic<bool>& stop, int du
         const auto now = Clock::now();
         if (durationSeconds > 0 && now - start >= std::chrono::seconds(durationSeconds)) break;
         if (receiver.Failed()) throw std::runtime_error("WebRTC connection failed or closed; check the Rover and restart the receiver");
+        if (broadcast && !broadcast->Error().empty()) throw std::runtime_error("Broadcast: " + broadcast->Error());
         if (!video.Error().empty()) throw std::runtime_error("Vision: " + video.Error());
         if (audio && !audio->Error().empty()) throw std::runtime_error("Audio: " + audio->Error());
         if (audioSink.Rejected()) throw std::runtime_error("Received unsupported audio format (expected 48-kHz PCM16)");

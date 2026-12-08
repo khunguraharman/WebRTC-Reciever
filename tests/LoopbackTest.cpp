@@ -1,5 +1,6 @@
 // Real local ICE/DTLS/SRTP + VP8/Opus integration; CUDA vision and real Maxine, no Rover.
 #include <roverreceiver/webrtc/WebRtcReceiver.hpp>
+#include <roverreceiver/webrtc/WebRtcBroadcaster.hpp>
 #include <roverreceiver/webrtc/ClockedAudioDevice.hpp>
 #include <roverreceiver/signaling/RoverOfferClient.hpp>
 #include <roverreceiver/audio/AudioPipeline.hpp>
@@ -165,6 +166,43 @@ struct Socket {
     ~Socket() { if (value != INVALID_SOCKET) closesocket(value); }
 };
 
+std::string Http(unsigned short port, const std::string& method, const std::string& path,
+                 const std::string& body = "", const std::string& type = "application/sdp") {
+    Socket socket{::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
+    Require(socket.value != INVALID_SOCKET, "Cannot create client signaling socket");
+    DWORD timeout = 20000;
+    setsockopt(socket.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+    setsockopt(socket.value, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+    sockaddr_in address{}; address.sin_family = AF_INET; address.sin_addr.s_addr = htonl(INADDR_LOOPBACK); address.sin_port = htons(port);
+    Require(connect(socket.value, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "Cannot connect to broadcast server");
+    const auto request = method + " " + path + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: " + type +
+        "\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+    size_t sent = 0;
+    while (sent < request.size()) {
+        const auto count = send(socket.value, request.data() + sent, static_cast<int>(request.size() - sent), 0);
+        Require(count > 0, "Cannot send client signaling request"); sent += count;
+    }
+    std::string response; std::array<char, 4096> buffer{};
+    for (;;) {
+        const auto count = recv(socket.value, buffer.data(), static_cast<int>(buffer.size()), 0);
+        Require(count >= 0, "Cannot read client signaling response");
+        if (!count) break;
+        response.append(buffer.data(), count); Require(response.size() <= 65536, "Client signaling response too large");
+    }
+    return response;
+}
+std::string ConnectClient(roverreceiver::WebRtcReceiver& client, unsigned short port) {
+    const auto response = Http(port, "POST", "/offer", client.CreateOffer());
+    Require(response.starts_with("HTTP/1.1 200 "), response.c_str());
+    const auto headerEnd = response.find("\r\n\r\n"), location = response.find("Location: ");
+    Require(headerEnd != std::string::npos && location != std::string::npos, "Client answer missing headers");
+    auto answer = response.substr(headerEnd + 4);
+    Require(answer.find("a=sendonly") != std::string::npos && answer.find("a=candidate:") != std::string::npos,
+            "Broadcast must send media with complete ICE candidates");
+    client.AcceptAnswer(answer);
+    return response.substr(location + 10, response.find("\r\n", location) - location - 10);
+}
+
 }
 int main(int argc, char** argv) {
     try {
@@ -179,8 +217,41 @@ int main(int argc, char** argv) {
         {
             auto pipelineConfig = roverreceiver::Config::Load(argv[1]);
             pipelineConfig.preview = false; pipelineConfig.playback = false;
-            roverreceiver::VideoPipeline vision(pipelineConfig);
-            roverreceiver::AudioPipeline denoising(pipelineConfig); denoising.WaitReady();
+            pipelineConfig.broadcastBind = "127.0.0.1"; pipelineConfig.broadcastPort = 0;
+            pipelineConfig.broadcastMaxClients = 2;
+            roverreceiver::WebRtcBroadcaster broadcast(pipelineConfig);
+            for (const auto* path : {"/", "/index.html", "/player.html", "/app.js", "/style.css", "/favicon.ico"})
+                Require(Http(broadcast.Port(), "GET", path).starts_with("HTTP/1.1 404 "), "Broadcast server must not serve web UI or assets");
+            Require(Http(broadcast.Port(), "POST", "/offer", "invalid SDP").starts_with("HTTP/1.1 400 "), "Malformed client SDP accepted");
+            Require(Http(broadcast.Port(), "POST", "/offer", "invalid", "text/plain").starts_with("HTTP/1.1 415 "), "Invalid offer content type accepted");
+            std::atomic<size_t> outputVideo = 0, outputAudio = 0, headlessVideo = 0, annotatedFrames = 0;
+            roverreceiver::VideoPipeline vision(pipelineConfig, [&](const webrtc::VideoFrame& frame) { broadcast.PublishVideo(frame); });
+            roverreceiver::AudioPipeline denoising(pipelineConfig, [&](std::span<const int16_t> pcm) { broadcast.PublishAudio(pcm); });
+            denoising.WaitReady();
+            roverreceiver::VideoSink outputVideoSink([&](const webrtc::VideoFrame& frame) {
+                ++outputVideo;
+                auto image = frame.video_frame_buffer()->ToI420();
+                bool annotated = false;
+                for (int y = 0; y < image->ChromaHeight(); ++y) for (int x = 0; x < image->ChromaWidth(); ++x)
+                    if (std::abs(static_cast<int>(image->DataU()[y * image->StrideU() + x]) - 128) > 12) annotated = true;
+                if (annotated) ++annotatedFrames;
+            });
+            roverreceiver::AudioSink outputAudioSink([&](roverreceiver::AudioBlock block) {
+                if (block.sampleRate == 48000 && block.frames > 0) ++outputAudio;
+            });
+            roverreceiver::Config clientConfig;
+            roverreceiver::WebRtcReceiver client(clientConfig, outputVideoSink, outputAudioSink);
+            auto sendingOffer = client.CreateOffer();
+            for (size_t pos = 0; (pos = sendingOffer.find("a=recvonly", pos)) != std::string::npos; pos += 10)
+                sendingOffer.replace(pos, 10, "a=sendonly");
+            Require(Http(broadcast.Port(), "POST", "/offer", sendingOffer).starts_with("HTTP/1.1 400 "), "Send-only client offer accepted");
+            const auto clientSession = ConnectClient(client, broadcast.Port());
+            clientConfig.audio = false;
+            roverreceiver::VideoSink headlessSink([&](const webrtc::VideoFrame&) { ++headlessVideo; });
+            roverreceiver::AudioSink unusedAudio({});
+            roverreceiver::WebRtcReceiver videoOnlyClient(clientConfig, headlessSink, unusedAudio);
+            const auto videoOnlySession = ConnectClient(videoOnlyClient, broadcast.Port());
+            Require(Http(broadcast.Port(), "POST", "/offer", "v=0").starts_with("HTTP/1.1 503 "), "Broadcast client limit not enforced");
             Sender sender;
             Socket listener{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
             Require(listener.value != INVALID_SOCKET, "Cannot open signaling fixture socket");
@@ -227,13 +298,35 @@ int main(int argc, char** argv) {
             auto offer = receiver.CreateOffer();
             receiver.AcceptAnswer(roverreceiver::RoverOfferClient::Exchange(config, offer));
             server.get();
-            for (int frame = 0; frame < 150 && (videoFrames < 5 || audibleBlocks < 5 || vision.Processed() < 1 || denoising.Processed() < 1); ++frame) {
+            for (int frame = 0; frame < 300 && (videoFrames < 5 || audibleBlocks < 5 || outputVideo < 5 || headlessVideo < 5 || outputAudio < 5 || annotatedFrames < 1); ++frame) {
                 sender.Send(); std::this_thread::sleep_for(std::chrono::milliseconds(33));
             }
             Require(videoFrames >= 5, "VP8 video was not decoded");
             Require(audioBlocks >= 5 && audibleBlocks >= 5 && audio.Rejected() == 0, "Opus audio was not decoded into audible PCM");
             Require(vision.Processed() > 0 && vision.Error().empty(), "Decoded video did not pass through OpenCV");
             Require(denoising.Processed() > 0 && denoising.Error().empty(), "Decoded audio did not pass through the NVIDIA Maxine runtime");
+            Require(outputVideo >= 5 && headlessVideo >= 5 && annotatedFrames > 0, "Processed annotated video did not reach both clients with preview disabled");
+            Require(outputAudio >= 5 && outputAudioSink.Rejected() == 0, "Processed Opus audio did not reach client with local playback disabled");
+            Require(!videoOnlyClient.HasAudio(), "Video-only client unexpectedly received audio");
+            Require(Http(broadcast.Port(), "DELETE", videoOnlySession).starts_with("HTTP/1.1 204 "), "Cannot release client session");
+            Require(Http(broadcast.Port(), "DELETE", videoOnlySession).starts_with("HTTP/1.1 404 "), "Released client session still exists");
+            Require(Http(broadcast.Port(), "DELETE", clientSession).starts_with("HTTP/1.1 204 "), "Cannot release AV client session");
+            {
+                roverreceiver::WebRtcReceiver reconnect(clientConfig, headlessSink, unusedAudio);
+                const auto reconnectSession = ConnectClient(reconnect, broadcast.Port());
+                Require(Http(broadcast.Port(), "DELETE", reconnectSession).starts_with("HTTP/1.1 204 "), "Released slot could not be reused");
+            }
+            {
+                auto silentConfig = pipelineConfig; silentConfig.audio = false;
+                roverreceiver::WebRtcBroadcaster silentBroadcast(silentConfig);
+                auto avConfig = clientConfig; avConfig.audio = true;
+                roverreceiver::WebRtcReceiver avClient(avConfig, headlessSink, unusedAudio);
+                const auto session = ConnectClient(avClient, silentBroadcast.Port());
+                Require(!avClient.HasAudio(), "Audio-disabled broadcaster accepted an audio track");
+                Require(Http(silentBroadcast.Port(), "DELETE", session).starts_with("HTTP/1.1 204 "), "Cannot close video-only broadcast");
+            }
+            Require(broadcast.Error().empty(), "Broadcast signaling server failed");
+            std::cout << "Broadcast passed: two clients, annotated VP8 and processed Opus, headless output, client limit, session cleanup.\n";
             std::cout << "Loopback passed: HTTP offer/answer, ICE/DTLS/SRTP, " << videoFrames << " decoded VP8 frames and " << audibleBlocks << " audible Opus blocks.\n";
         }
         webrtc::CleanupSSL(); WSACleanup(); return 0;

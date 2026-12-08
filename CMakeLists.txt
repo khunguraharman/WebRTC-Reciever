@@ -28,6 +28,8 @@ target_link_libraries(receiver_core PUBLIC winhttp winmm)
 receiver_require_maxine(receiver_core)
 add_library(receiver_media STATIC
   src/webrtc/ClockedAudioDevice.cpp src/webrtc/WebRtcReceiver.cpp
+  src/webrtc/WebRtcBroadcaster.cpp
+  "${WEBRTC_SOURCE_DIR}/api/video/adapted_video_track_source.cc"
   src/webrtc/VideoSink.cpp src/webrtc/AudioSink.cpp
   src/video/VideoPipeline.cpp src/vision/FaceRecognizer.cpp
   src/audio/AudioPipeline.cpp)
@@ -45,16 +47,15 @@ receiver_stage_cuda(receiver)
 add_custom_target(receiver_configuration
   COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:receiver>/config"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_BINARY_DIR}/config/build.ini"
-    "$<TARGET_FILE_DIR:receiver>/config/default.ini"
+    "$<TARGET_FILE_DIR:receiver>/config/receiver.ini"
   VERBATIM)
 add_dependencies(receiver receiver_configuration)
 if(BUILD_TESTING)
-  add_test(NAME cuda_latest_selection COMMAND "${CMAKE_COMMAND}"
-    "-DRECEIVER_ROOT=${CMAKE_SOURCE_DIR}" "-DTEST_BINARY_DIR=${CMAKE_BINARY_DIR}/sdk-ordering-tests"
-    -P "${CMAKE_SOURCE_DIR}/tests/SelectLatestCuda.cmake")
   add_test(NAME cuda_sdk_paths COMMAND "${CMAKE_COMMAND}"
     "-DRECEIVER_ROOT=${CMAKE_SOURCE_DIR}" "-DTEST_BINARY_DIR=${CMAKE_BINARY_DIR}/sdk-path-tests"
-    "-DSDK_ROOT=${receiver_cudnn_root}" "-DTOOLKIT_ROOT=${CUDAToolkit_LIBRARY_ROOT}"
+    "-DSDK_ROOT=${CUDNN_ROOT}" "-DTOOLKIT_ROOT=${CUDAToolkit_ROOT}"
+    "-DSDK_INCLUDE_DIR=${CUDNN_INCLUDE_DIR}" "-DSDK_LIBRARY=${CUDNN_LIBRARY}"
+    "-DSDK_RUNTIME_DIR=${CUDNN_RUNTIME_DIR}"
     "-DHOST_COMPILER=${CMAKE_CXX_COMPILER}" -P "${CMAKE_SOURCE_DIR}/tests/CudaSdkPaths.cmake")
   set_tests_properties(cuda_sdk_paths PROPERTIES TIMEOUT 120)
   add_executable(receiver_tests tests/ReceiverTests.cpp)
@@ -66,9 +67,7 @@ if(BUILD_TESTING)
   add_test(NAME maxine_runtime COMMAND receiver_tests --maxine "${MAXINE_DLL}" "${MAXINE_MODEL}" "${MAXINE_ROOT}")
   add_test(NAME cli_help COMMAND receiver --help)
   add_test(NAME webrtc_offer COMMAND receiver --self-test)
-  # The upstream bundled library omits this optional sender-side helper.
-  add_executable(receiver_loopback_test tests/LoopbackTest.cpp
-    "${WEBRTC_SOURCE_DIR}/api/video/adapted_video_track_source.cc")
+  add_executable(receiver_loopback_test tests/LoopbackTest.cpp)
   target_link_libraries(receiver_loopback_test PRIVATE receiver_media)
   receiver_stage_cuda(receiver_loopback_test)
   add_test(NAME media_loopback COMMAND receiver_loopback_test "${CMAKE_BINARY_DIR}/config/build.ini")

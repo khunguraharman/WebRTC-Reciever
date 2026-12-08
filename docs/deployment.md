@@ -3,13 +3,13 @@
 After building, use the IDE's CMake Install action or run
 `cmake --install build/release --prefix dist/RoverReceiver --component Receiver`.
 The installed executable finds
-`config/default.ini` relative to itself. Models are in `models/vision`.
+`config/receiver.ini` relative to itself. Models are in `models/vision`.
 
 The Receiver install component includes CUDA/cuDNN runtime DLLs beside the
 executable. Preserve these files together; copying only `receiver.exe` is not a
 complete deployment. Install a compatible NVIDIA driver on the target machine.
-The build takes these DLLs from the newest complete installed CUDA toolkit and
-a compatible cuDNN SDK. `CUDAToolkit_ROOT` and `CUDNN_ROOT` are optional overrides.
+The build takes these DLLs from the CUDA Toolkit and cuDNN paths explicitly
+configured in `CMakeUserPresets.json` (see the example in `docs/`).
 SDK packages are not downloaded into the repository.
 The default CUDA architecture is 8.6 (RTX 3080); configure
 `CMAKE_CUDA_ARCHITECTURES` for other target GPUs before building. Both vision
@@ -19,19 +19,20 @@ inference without connecting to the Rover. NVIDIA runtime redistribution remains
 subject to the CUDA/cuDNN licenses supplied with those SDKs.
 
 Maxine is a required **external installation**, resolved at CMake configuration
-through `MAXINE_ROOT` or `AFX_SDK_ROOT` (`NVAFX_SDK_DIR` is also accepted). Override
-`MAXINE_DLL` and `MAXINE_MODEL` when discovery finds multiple candidates. The
+through the explicit `MAXINE_ROOT`, `MAXINE_DLL`, and `MAXINE_MODEL` paths in
+`CMakeUserPresets.json`. The
 Windows x64 core package, Ampere 48-kHz mono denoiser feature/model for RTX 3080,
 and dependencies must match the SDK release. See the Windows installation steps
 in `README.md`.
 
-CMake generates the installed `config/default.ini` with absolute `maxine_root`,
-`maxine_dll`, and `maxine_model` paths. It retains relative face-model paths for
-the installed layout. The development configuration copied beside the build
-executable uses absolute checkout face-model/gallery paths instead. Do not run
-or install the source `config/default.ini` template directly. For a custom config,
-copy `config/sample.ini` to the Git-ignored `config/local.ini` and replace its
-example paths with your local installation paths.
+CMake generates the installed `config/receiver.ini` from `config/sample.ini`,
+initializing `maxine_root`, `maxine_dll`, and `maxine_model` with the configured
+SDK paths and retaining relative face-model paths for the installed layout.
+The development configuration copied beside the build executable uses absolute
+checkout face-model/gallery paths instead. Maxine paths are runtime settings:
+edit the deployed INI to select another installation without rebuilding.
+The tracked sample retains generic `C:/SDKs/Maxine` paths. For a custom config,
+copy it to the Git-ignored `config/local.ini` and edit the sender and Maxine paths.
 
 Maxine binaries/models remain outside the repository and are not copied by
 `cmake --install`. Every production machine needs the external Maxine package at
@@ -59,3 +60,10 @@ Configuration and builds fail when required Maxine files are missing. This file
 check does not replace the runtime integration tests, which detect missing
 transitive dependencies and incompatible SDK/model/GPU combinations. If you
 redistribute NVIDIA binaries separately, follow their applicable licenses.
+
+The broadcaster exposes signaling for the separate client application; it has
+no embedded player or web assets. The configured HTTP port defaults to TCP 8081,
+with output media on UDP 51200-51300. Allow these on the private LAN firewall.
+The client sends an SDP offer to `http://192.168.68.68:8081/offer` and applies
+the SDP answer. Set `broadcast=false` to disable output or
+`broadcast_bind=127.0.0.1` for local-only signaling. See `broadcast-protocol.md`.

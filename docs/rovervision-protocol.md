@@ -15,8 +15,10 @@ Inspected publisher commit: `a3c85376198a99502a2873379d6546cbbaa5b276`.
 
 The sender uses UDP 50000-50100. This receiver uses UDP 51000-51100. These are
 ports on different hosts, not a single shared destination port. Each new offer
-replaces the sender's previous viewer. Do not run a browser viewer concurrently
-and expect both clients to remain connected.
+replaces the sender's previous viewer. Downstream clients should connect to this
+receiver's broadcast endpoint on TCP 8081, rather than sending another offer to
+the Rover. The receiver maintains one upstream connection and independent
+processed-output connections. See [the broadcast protocol](broadcast-protocol.md).
 
 HTTP signaling has no authentication in this publisher version. Media uses
 WebRTC encryption. This implementation assumes a trusted local network.

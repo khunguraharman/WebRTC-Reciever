@@ -1,5 +1,6 @@
 #include <roverreceiver/core/Config.hpp>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -43,8 +44,18 @@ Config Config::Load(const std::filesystem::path& file) {
         } else if (key == "timeout_seconds") c.timeoutSeconds = Integer(value);
         else if (key == "preview") c.preview = Boolean(value);
         else if (key == "audio") c.audio = Boolean(value);
-        else if (key == "denoise") c.denoise = Boolean(value);
+        else if (key == "denoise") {
+            // Accept existing configurations, but never permit unprocessed audio.
+            if (!Boolean(value)) throw std::runtime_error("Maxine processing is required; use audio=false to disable audio");
+        }
         else if (key == "playback") c.playback = Boolean(value);
+        else if (key == "broadcast") c.broadcast = Boolean(value);
+        else if (key == "broadcast_bind") c.broadcastBind = value;
+        else if (key == "broadcast_port") {
+            const int port = Integer(value);
+            if (port < 0 || port > 65535) throw std::runtime_error("Invalid broadcast_port");
+            c.broadcastPort = static_cast<unsigned short>(port);
+        } else if (key == "broadcast_max_clients") c.broadcastMaxClients = Integer(value);
         else if (key == "recognition_threshold") {
             size_t used = 0;
             c.recognitionThreshold = std::stof(value, &used);
@@ -61,6 +72,18 @@ Config Config::Load(const std::filesystem::path& file) {
     return c;
 }
 void Config::Validate() const {
+    if (broadcastMaxClients < 1 || broadcastMaxClients > 16)
+        throw std::runtime_error("broadcast_max_clients must be in 1..16");
+    // An IPv4 literal avoids ambiguous interface selection and DNS at bind time.
+    std::istringstream address(broadcastBind);
+    std::string octet;
+    int octets = 0;
+    while (std::getline(address, octet, '.')) {
+        if (octet.empty() || octet.size() > 3 || octet.find_first_not_of("0123456789") != std::string::npos || Integer(octet) > 255)
+            throw std::runtime_error("broadcast_bind must be an IPv4 address");
+        ++octets;
+    }
+    if (octets != 4 || broadcastBind.back() == '.') throw std::runtime_error("broadcast_bind must be an IPv4 address");
     if (sender.empty() || sender.find_first_of("/\\ \t\r\n:") != std::string::npos)
         throw std::runtime_error("sender must be a hostname or IPv4 address, without scheme or port");
     if (!signalingPort || timeoutSeconds < 1 || timeoutSeconds > 120)

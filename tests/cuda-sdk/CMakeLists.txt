@@ -1,25 +1,25 @@
 cmake_minimum_required(VERSION 3.25)
 project(CudaSdkPathCheck LANGUAGES CXX)
 set(CUDNN_ROOT "${SDK_ROOT}" CACHE PATH "" FORCE)
-# A nonstandard SDK can also be discovered through the environment.
+# Environment hints must not fill in missing or invalid explicit settings.
 set(ENV{CUDA_PATH} "${CUDAToolkit_ROOT}")
 set(ENV{CUDNN_ROOT} "${SDK_ROOT}")
 set(ENV{CUDNN_PATH} "${SDK_ROOT}")
 set(CMAKE_PREFIX_PATH "${SDK_ROOT}")
-if(MODE STREQUAL "auto_cudnn")
-  set(CUDNN_ROOT "" CACHE PATH "" FORCE)
+if(MODE STREQUAL "missing_cuda")
+  set(CUDAToolkit_ROOT "" CACHE PATH "" FORCE)
+elseif(MODE STREQUAL "missing_cudnn")
+  set(CUDNN_INCLUDE_DIR "" CACHE PATH "" FORCE)
 elseif(MODE STREQUAL "invalid_cuda")
   set(CUDAToolkit_ROOT "${CMAKE_BINARY_DIR}/missing-cuda" CACHE PATH "" FORCE)
 elseif(MODE STREQUAL "invalid_cudnn")
   set(CUDNN_ROOT "${CMAKE_BINARY_DIR}/missing-cudnn" CACHE PATH "" FORCE)
+elseif(MODE STREQUAL "invalid_library")
+  set(CUDNN_LIBRARY "${CMAKE_BINARY_DIR}/missing-cudnn.lib" CACHE FILEPATH "" FORCE)
+elseif(MODE STREQUAL "invalid_runtime")
+  set(CUDNN_RUNTIME_DIR "${CMAKE_BINARY_DIR}" CACHE PATH "" FORCE)
 endif()
-# Old build caches must not leak headers/libraries into the selected SDK.
-set(CUDNN_INCLUDE_DIR "${CMAKE_BINARY_DIR}/stale/include" CACHE PATH "" FORCE)
-set(CUDNN_LIBRARY "${CMAKE_BINARY_DIR}/stale/cudnn.lib" CACHE FILEPATH "" FORCE)
 include("${RECEIVER_ROOT}/cmake/CUDA.cmake")
-if((NOT MODE STREQUAL "auto_cudnn" AND NOT receiver_cudnn_root STREQUAL SDK_ROOT) OR
-   NOT EXISTS "${CUDNN_INCLUDE_DIR}/cudnn.h" OR
-   NOT EXISTS "${CUDNN_LIBRARY}" OR
-   NOT IS_DIRECTORY "${CUDNN_RUNTIME_DIR}")
-  message(FATAL_ERROR "SDK selection retained incorrect paths: ${receiver_cudnn_root}, ${CUDNN_INCLUDE_DIR}, ${CUDNN_LIBRARY}, ${CUDNN_RUNTIME_DIR}")
+if(NOT CUDNN_ROOT STREQUAL SDK_ROOT)
+  message(FATAL_ERROR "SDK selection changed the explicit root: ${CUDNN_ROOT}")
 endif()
