@@ -207,8 +207,13 @@ The installation stays outside the repository. CMake generates
 `build/<preset>/config/build.ini` for development. Building `receiver` copies the
 development config beside the executable under `bin/config/default.ini`. These
 contain absolute `maxine_root`, `maxine_dll`, and `maxine_model` paths. The source
-`config/default.ini` is a template, not a runnable configuration. Use the
-generated config for `--config` overrides. No Maxine DLLs/models are copied into
+`config/default.ini` is a CMake template, not a runnable configuration. Run
+`receiver.exe` without `--config` to use the generated configuration beside it.
+For a custom configuration, copy `config/sample.ini` to `config/local.ini`, edit
+the sender and example Maxine paths, then run from the checkout:
+`build\release\bin\receiver.exe --config config\local.ini`.
+`config/local.ini` is ignored by Git so personal paths stay local.
+No Maxine DLLs/models are copied into
 the checkout or install package. CUDA alone is not the Maxine runtime.
 
 The loader registers DLL directories throughout `maxine_root`, including feature

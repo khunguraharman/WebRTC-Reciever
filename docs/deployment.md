@@ -29,7 +29,9 @@ CMake generates the installed `config/default.ini` with absolute `maxine_root`,
 `maxine_dll`, and `maxine_model` paths. It retains relative face-model paths for
 the installed layout. The development configuration copied beside the build
 executable uses absolute checkout face-model/gallery paths instead. Do not run
-or install the source INI template directly.
+or install the source `config/default.ini` template directly. For a custom config,
+copy `config/sample.ini` to the Git-ignored `config/local.ini` and replace its
+example paths with your local installation paths.
 
 Maxine binaries/models remain outside the repository and are not copied by
 `cmake --install`. Every production machine needs the external Maxine package at
