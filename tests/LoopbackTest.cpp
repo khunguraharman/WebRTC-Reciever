@@ -1,3 +1,5 @@
+#include "../src/signaling/TimedTcp.hpp"
+#include <asio/write.hpp>
 // Real local ICE/DTLS/SRTP + VP8/Opus integration; CUDA vision and real Maxine, no Rover.
 #include <roverreceiver/webrtc/WebRtcReceiver.hpp>
 #include <roverreceiver/webrtc/WebRtcBroadcaster.hpp>
@@ -16,7 +18,6 @@
 #include <rtc_base/logging.h>
 #include <rtc_base/thread.h>
 #include <rtc_base/time_utils.h>
-#include <winsock2.h>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -161,33 +162,34 @@ private:
     webrtc::scoped_refptr<TestSource> source_;
     std::mutex mutex_; std::condition_variable ready_; bool gathered_ = false;
 };
-struct Socket {
-    SOCKET value = INVALID_SOCKET;
-    ~Socket() { if (value != INVALID_SOCKET) closesocket(value); }
-};
+namespace net = roverreceiver::net;
 
 std::string Http(unsigned short port, const std::string& method, const std::string& path,
                  const std::string& body = "", const std::string& type = "application/sdp") {
-    Socket socket{::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
-    Require(socket.value != INVALID_SOCKET, "Cannot create client signaling socket");
-    DWORD timeout = 20000;
-    setsockopt(socket.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-    setsockopt(socket.value, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-    sockaddr_in address{}; address.sin_family = AF_INET; address.sin_addr.s_addr = htonl(INADDR_LOOPBACK); address.sin_port = htons(port);
-    Require(connect(socket.value, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "Cannot connect to broadcast server");
+    asio::io_context io;
+    net::tcp::socket socket(io);
+    const net::tcp::endpoint address(asio::ip::address_v4::loopback(), port);
+    const auto timeout = std::chrono::seconds(20);
+    const auto connected = net::RunFor(io, socket, timeout, [&](auto done) {
+        socket.async_connect(address, done);
+    });
+    Require(!connected.error, "Cannot connect to broadcast server");
     const auto request = method + " " + path + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: " + type +
         "\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
-    size_t sent = 0;
-    while (sent < request.size()) {
-        const auto count = send(socket.value, request.data() + sent, static_cast<int>(request.size() - sent), 0);
-        Require(count > 0, "Cannot send client signaling request"); sent += count;
-    }
-    std::string response; std::array<char, 4096> buffer{};
+    const auto sent = net::RunFor(io, socket, timeout, [&](auto done) {
+        asio::async_write(socket, asio::buffer(request), done);
+    });
+    Require(!sent.error, "Cannot send client signaling request");
+    std::string response;
+    std::array<char, 4096> buffer{};
     for (;;) {
-        const auto count = recv(socket.value, buffer.data(), static_cast<int>(buffer.size()), 0);
-        Require(count >= 0, "Cannot read client signaling response");
-        if (!count) break;
-        response.append(buffer.data(), count); Require(response.size() <= 65536, "Client signaling response too large");
+        const auto read = net::RunFor(io, socket, timeout, [&](auto done) {
+            socket.async_read_some(asio::buffer(buffer), done);
+        });
+        if (read.error == asio::error::eof) break;
+        Require(!read.error, "Cannot read client signaling response");
+        response.append(buffer.data(), read.bytes);
+        Require(response.size() <= 65536, "Client signaling response too large");
     }
     return response;
 }
@@ -211,8 +213,6 @@ int main(int argc, char** argv) {
         logging.set_min_severity(webrtc::LS_ERROR);
         logging.set_debug_severity(webrtc::LS_ERROR);
         webrtc::InitializeLogging(std::move(logging));
-        WSADATA winsock{};
-        Require(WSAStartup(MAKEWORD(2, 2), &winsock) == 0, "Winsock initialization failed");
         Require(webrtc::InitializeSSL(), "SSL initialization failed");
         {
             auto pipelineConfig = roverreceiver::Config::Load(argv[1]);
@@ -253,21 +253,23 @@ int main(int argc, char** argv) {
             const auto videoOnlySession = ConnectClient(videoOnlyClient, broadcast.Port());
             Require(Http(broadcast.Port(), "POST", "/offer", "v=0").starts_with("HTTP/1.1 503 "), "Broadcast client limit not enforced");
             Sender sender;
-            Socket listener{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
-            Require(listener.value != INVALID_SOCKET, "Cannot open signaling fixture socket");
-            sockaddr_in address{}; address.sin_family = AF_INET; address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            Require(bind(listener.value, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 && listen(listener.value, 1) == 0, "Cannot listen on loopback");
-            int size = sizeof(address); getsockname(listener.value, reinterpret_cast<sockaddr*>(&address), &size);
+            asio::io_context fixtureIo;
+            net::tcp::acceptor listener(fixtureIo, {asio::ip::address_v4::loopback(), 0});
+            const auto signalingPort = listener.local_endpoint().port();
             auto server = std::async(std::launch::async, [&] {
-                fd_set read; FD_ZERO(&read); FD_SET(listener.value, &read); timeval timeout{20, 0};
-                Require(select(0, &read, nullptr, nullptr, &timeout) > 0, "No HTTP fixture connection");
-                Socket client{accept(listener.value, nullptr, nullptr)};
-                DWORD receiveTimeout = 15000; setsockopt(client.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&receiveTimeout), sizeof(receiveTimeout));
+                net::tcp::socket client(fixtureIo);
+                const auto accepted = net::RunFor(fixtureIo, listener, std::chrono::seconds(20), [&](auto done) {
+                    listener.async_accept(client, done);
+                });
+                Require(!accepted.error, "No HTTP fixture connection");
                 std::string request; std::array<char, 4096> buffer{};
                 size_t headers = std::string::npos, length = 0;
                 while (headers == std::string::npos || request.size() < headers + 4 + length) {
-                    const int n = recv(client.value, buffer.data(), static_cast<int>(buffer.size()), 0);
-                    Require(n > 0, "Incomplete HTTP offer"); request.append(buffer.data(), n);
+                    const auto read = net::RunFor(fixtureIo, client, std::chrono::seconds(15), [&](auto done) {
+                        client.async_read_some(asio::buffer(buffer), done);
+                    });
+                    Require(!read.error && read.bytes > 0, "Incomplete HTTP offer");
+                    request.append(buffer.data(), read.bytes);
                     Require(request.size() <= 65536, "HTTP fixture request too large");
                     headers = request.find("\r\n\r\n");
                     if (headers != std::string::npos) {
@@ -278,10 +280,10 @@ int main(int argc, char** argv) {
                 Require(request.starts_with("POST /offer HTTP/1.1") && request.find("Content-Type: application/sdp\r\n") != std::string::npos, "Wrong Rover signaling contract");
                 auto answer = sender.Answer(request.substr(headers + 4, length));
                 const auto response = "HTTP/1.1 200 OK\r\nContent-Type: application/sdp\r\nConnection: close\r\nContent-Length: " + std::to_string(answer.size()) + "\r\n\r\n" + answer;
-                size_t sent = 0; while (sent < response.size()) {
-                    const int n = send(client.value, response.data() + sent, static_cast<int>(response.size() - sent), 0);
-                    Require(n > 0, "Cannot send HTTP answer"); sent += n;
-                }
+                const auto sent = net::RunFor(fixtureIo, client, std::chrono::seconds(15), [&](auto done) {
+                    asio::async_write(client, asio::buffer(response), done);
+                });
+                Require(!sent.error, "Cannot send HTTP answer");
             });
             std::atomic<size_t> videoFrames = 0, audioBlocks = 0, audibleBlocks = 0;
             roverreceiver::VideoSink video([&](const webrtc::VideoFrame& f) {
@@ -293,7 +295,7 @@ int main(int argc, char** argv) {
                 for (size_t i = 0; i < block.frames * block.channels; ++i) if (std::abs(static_cast<int>(block.samples[i])) > 100) { ++audibleBlocks; break; }
                 denoising.Submit(std::move(block));
             });
-            roverreceiver::Config config; config.sender = "127.0.0.1"; config.signalingPort = ntohs(address.sin_port);
+            roverreceiver::Config config; config.sender = "127.0.0.1"; config.signalingPort = signalingPort;
             roverreceiver::WebRtcReceiver receiver(config, video, audio);
             auto offer = receiver.CreateOffer();
             receiver.AcceptAnswer(roverreceiver::RoverOfferClient::Exchange(config, offer));
@@ -329,6 +331,6 @@ int main(int argc, char** argv) {
             std::cout << "Broadcast passed: two clients, annotated VP8 and processed Opus, headless output, client limit, session cleanup.\n";
             std::cout << "Loopback passed: HTTP offer/answer, ICE/DTLS/SRTP, " << videoFrames << " decoded VP8 frames and " << audibleBlocks << " audible Opus blocks.\n";
         }
-        webrtc::CleanupSSL(); WSACleanup(); return 0;
+        webrtc::CleanupSSL(); return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

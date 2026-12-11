@@ -48,24 +48,37 @@ if(NOT receiver_opencv_config MATCHES "#define HAVE_CUDA" OR
    NOT receiver_opencv_config MATCHES "#define HAVE_CUDNN")
   message(FATAL_ERROR "OpenCV CUDA/cuDNN detection failed; a CPU-only receiver is not supported.")
 endif()
-# CUDA 13 places its runtime DLLs under bin/x64; earlier SDKs use bin.
-file(GLOB RECEIVER_CUDA_RUNTIME_DLLS CONFIGURE_DEPENDS
-  "${CUDAToolkit_BIN_DIR}/cudart64*.dll" "${CUDAToolkit_BIN_DIR}/x64/cudart64*.dll"
-  "${CUDAToolkit_BIN_DIR}/cublas*.dll" "${CUDAToolkit_BIN_DIR}/x64/cublas*.dll"
-  "${CUDAToolkit_BIN_DIR}/npp*.dll" "${CUDAToolkit_BIN_DIR}/x64/npp*.dll"
-  "${CUDAToolkit_BIN_DIR}/nvrtc*.dll" "${CUDAToolkit_BIN_DIR}/x64/nvrtc*.dll"
-  "${CUDAToolkit_BIN_DIR}/nvJitLink*.dll" "${CUDAToolkit_BIN_DIR}/x64/nvJitLink*.dll")
-file(GLOB RECEIVER_CUDNN_RUNTIME_DLLS CONFIGURE_DEPENDS
-  "${CUDNN_RUNTIME_DIR}/cudnn*.dll")
-if(NOT RECEIVER_CUDA_RUNTIME_DLLS OR NOT RECEIVER_CUDNN_RUNTIME_DLLS)
-  message(FATAL_ERROR "CUDA/cuDNN runtime DLLs missing. Supply complete SDKs (check CMakeUserPresets.json).")
+if(WIN32)
+  # CUDA 13 places its runtime DLLs under bin/x64; earlier SDKs use bin.
+  file(GLOB RECEIVER_CUDA_RUNTIME_DLLS CONFIGURE_DEPENDS
+    "${CUDAToolkit_BIN_DIR}/cudart64*.dll" "${CUDAToolkit_BIN_DIR}/x64/cudart64*.dll"
+    "${CUDAToolkit_BIN_DIR}/cublas*.dll" "${CUDAToolkit_BIN_DIR}/x64/cublas*.dll"
+    "${CUDAToolkit_BIN_DIR}/npp*.dll" "${CUDAToolkit_BIN_DIR}/x64/npp*.dll"
+    "${CUDAToolkit_BIN_DIR}/nvrtc*.dll" "${CUDAToolkit_BIN_DIR}/x64/nvrtc*.dll"
+    "${CUDAToolkit_BIN_DIR}/nvJitLink*.dll" "${CUDAToolkit_BIN_DIR}/x64/nvJitLink*.dll")
+  file(GLOB RECEIVER_CUDNN_RUNTIME_DLLS CONFIGURE_DEPENDS
+    "${CUDNN_RUNTIME_DIR}/cudnn*.dll")
+  if(NOT RECEIVER_CUDA_RUNTIME_DLLS OR NOT RECEIVER_CUDNN_RUNTIME_DLLS)
+    message(FATAL_ERROR "CUDA/cuDNN runtime DLLs missing. Supply complete SDKs (check CMakeUserPresets.json).")
+  endif()
+  list(APPEND RECEIVER_CUDA_RUNTIME_DLLS ${RECEIVER_CUDNN_RUNTIME_DLLS})
+  function(receiver_stage_cuda target)
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${RECEIVER_CUDA_RUNTIME_DLLS} "$<TARGET_FILE_DIR:${target}>"
+      COMMAND_EXPAND_LISTS VERBATIM)
+  endfunction()
+else()
+  function(receiver_stage_cuda target)
+    # Maxine loads its denoiser by name from inside the SDK library.
+    # DT_RPATH makes the executable's search path available to that load.
+    set(maxine_feature_lib "${MAXINE_ROOT}/features/denoiser/lib")
+    target_link_options(${target} PRIVATE "LINKER:--disable-new-dtags")
+    set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "${maxine_feature_lib}")
+    set_property(TARGET ${target} PROPERTY INSTALL_RPATH_USE_LINK_PATH TRUE)
+    set_property(TARGET ${target} APPEND PROPERTY INSTALL_RPATH
+      "${maxine_feature_lib}" "${CUDAToolkit_LIBRARY_DIR}" "${CUDNN_RUNTIME_DIR}")
+  endfunction()
 endif()
-list(APPEND RECEIVER_CUDA_RUNTIME_DLLS ${RECEIVER_CUDNN_RUNTIME_DLLS})
-function(receiver_stage_cuda target)
-  add_custom_command(TARGET ${target} POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${RECEIVER_CUDA_RUNTIME_DLLS} "$<TARGET_FILE_DIR:${target}>"
-    COMMAND_EXPAND_LISTS VERBATIM)
-endfunction()
 # WebRTC embeds protobuf-lite; OpenCV DNN embeds a different full protobuf.
 # Give the latter a private namespace to keep both static runtimes independent.
 target_compile_definitions(libprotobuf PRIVATE google=rover_opencv_google)

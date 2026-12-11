@@ -28,6 +28,11 @@ void ReceiverApp::SelfTest() {
 }
 int ReceiverApp::Run(const Config& config, const std::atomic<bool>& stop, int durationSeconds) {
     config.Validate();
+    const bool showPreview = config.preview && !cv::currentUIFramework().empty();
+    if (config.preview && !showPreview) {
+        std::cerr << "Preview disabled: OpenCV has no HighGUI window backend. "
+                     "See the README for preview build dependencies.\n";
+    }
     // Outlives both workers: their output callbacks can publish until they stop.
     std::unique_ptr<WebRtcBroadcaster> broadcast;
     if (config.broadcast) broadcast = std::make_unique<WebRtcBroadcaster>(config);
@@ -51,7 +56,8 @@ int ReceiverApp::Run(const Config& config, const std::atomic<bool>& stop, int du
     std::cout << "Connecting to http://" << config.sender << ':' << config.signalingPort << "/offer\n";
     const auto offer = receiver.CreateOffer();
     receiver.AcceptAnswer(RoverOfferClient::Exchange(config, offer));
-    std::cout << "SDP accepted. Receiver UDP ports: 51000-51100. Ctrl+C or Q to stop.\n";
+    std::cout << "SDP accepted. Receiver UDP ports: 51000-51100. "
+              << (showPreview ? "Ctrl+C or Q to stop.\n" : "Ctrl+C to stop.\n");
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     auto lastReport = start, lastVideo = start;
@@ -72,7 +78,7 @@ int ReceiverApp::Run(const Config& config, const std::atomic<bool>& stop, int du
             reportedAudio = true;
             std::cout << (receiver.HasAudio() ? "Receiving video and audio.\n" : "Receiving video only; the Rover did not provide an audio track.\n");
         }
-        if (config.preview) {
+        if (showPreview) {
             auto preview = video.Preview();
             if (!preview.empty()) cv::imshow("RoverReceiver", preview);
             const int key = cv::waitKey(10);
@@ -87,7 +93,7 @@ int ReceiverApp::Run(const Config& config, const std::atomic<bool>& stop, int du
             std::cout << '\n'; lastReport = now;
         }
     }
-    if (config.preview) cv::destroyAllWindows();
+    if (showPreview) cv::destroyAllWindows();
     return 0;
 }
 }

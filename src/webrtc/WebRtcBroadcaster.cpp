@@ -1,3 +1,5 @@
+#include "../signaling/TimedTcp.hpp"
+#include <asio/write.hpp>
 #include <roverreceiver/webrtc/WebRtcBroadcaster.hpp>
 #include <roverreceiver/webrtc/ClockedAudioDevice.hpp>
 #include <roverreceiver/webrtc/VideoCodecFactories.hpp>
@@ -11,8 +13,6 @@
 #include <rtc_base/thread.h>
 #include <rtc_base/time_utils.h>
 #include <pc/session_description.h>
-#include <winsock2.h>
-#include <ws2tcpip.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -95,10 +95,6 @@ private:
     std::mutex mutex_;
     std::vector<webrtc::AudioTrackSinkInterface*> sinks_;
 };
-struct Socket {
-    SOCKET value = INVALID_SOCKET;
-    ~Socket() { if (value != INVALID_SOCKET) closesocket(value); }
-};
 struct HttpError : std::runtime_error {
     int status;
     HttpError(int code, const char* message) : std::runtime_error(message), status(code) {}
@@ -112,15 +108,19 @@ std::string Trim(const std::string& value) {
     return first == std::string::npos ? "" : value.substr(first, value.find_last_not_of(" \t\r") - first + 1);
 }
 struct Request { std::string method, path, body, contentType; };
-Request ReadRequest(SOCKET socket, const std::atomic<bool>& stopping) {
+Request ReadRequest(asio::io_context& io, net::tcp::socket& socket, const std::atomic<bool>& stopping) {
     std::string data;
     std::array<char, 4096> buffer{};
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     auto receive = [&] {
         while (!stopping && std::chrono::steady_clock::now() < deadline) {
-            const int count = recv(socket, buffer.data(), static_cast<int>(buffer.size()), 0);
-            if (count > 0) { data.append(buffer.data(), count); return; }
-            if (count == SOCKET_ERROR && WSAGetLastError() == WSAETIMEDOUT) continue;
+            const auto timeout = std::min(deadline - std::chrono::steady_clock::now(),
+                std::chrono::steady_clock::duration(std::chrono::milliseconds(500)));
+            const auto result = net::RunFor(io, socket, timeout, [&](auto done) {
+                socket.async_read_some(asio::buffer(buffer), done);
+            });
+            if (result.bytes) { data.append(buffer.data(), result.bytes); return; }
+            if (result.error == asio::error::timed_out) continue;
             throw HttpError(400, "Incomplete HTTP request");
         }
         throw HttpError(408, "HTTP request timed out");
@@ -159,16 +159,13 @@ Request ReadRequest(SOCKET socket, const std::atomic<bool>& stopping) {
     request.body = data.substr(end + 4, length);
     return request;
 }
-void Respond(SOCKET socket, int code, const std::string& type, const std::string& body, const std::string& extra = {}) {
+void Respond(asio::io_context& io, net::tcp::socket& socket, int code, const std::string& type, const std::string& body, const std::string& extra = {}) {
     const auto response = "HTTP/1.1 " + std::to_string(code) + " Response\r\nContent-Type: " + type +
         "\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\nCache-Control: no-store\r\n" +
         "X-Content-Type-Options: nosniff\r\n" + extra + "\r\n" + body;
-    size_t offset = 0;
-    while (offset < response.size()) {
-        const int count = send(socket, response.data() + offset, static_cast<int>(response.size() - offset), 0);
-        if (count <= 0) return;
-        offset += count;
-    }
+    net::RunFor(io, socket, std::chrono::milliseconds(500), [&](auto done) {
+        asio::async_write(socket, asio::buffer(response), done);
+    });
 }
 }
 struct WebRtcBroadcaster::Impl {
@@ -201,7 +198,8 @@ struct WebRtcBroadcaster::Impl {
     webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> factory;
     webrtc::scoped_refptr<VideoSource> video;
     webrtc::scoped_refptr<AudioSource> audio;
-    Socket listener;
+    asio::io_context http;
+    net::tcp::acceptor listener{http};
     unsigned short port = 0;
     std::atomic<bool> stopping = false;
     std::thread server;
@@ -223,18 +221,14 @@ struct WebRtcBroadcaster::Impl {
             if (!factory) throw std::runtime_error("Cannot create broadcast WebRTC factory");
             video = webrtc::make_ref_counted<VideoSource>(); audio = webrtc::make_ref_counted<AudioSource>();
         });
-        listener.value = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (listener.value == INVALID_SOCKET) throw std::runtime_error("Cannot create broadcast HTTP socket");
-        BOOL exclusive = TRUE;
-        setsockopt(listener.value, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
-        sockaddr_in address{}; address.sin_family = AF_INET; address.sin_port = htons(config.broadcastPort);
-        if (inet_pton(AF_INET, config.broadcastBind.c_str(), &address.sin_addr) != 1)
-            throw std::runtime_error("Invalid broadcast_bind IPv4 address");
-        if (bind(listener.value, reinterpret_cast<sockaddr*>(&address), sizeof(address)) || listen(listener.value, SOMAXCONN))
-            throw std::runtime_error("Cannot listen on broadcast address/port: Windows error " + std::to_string(WSAGetLastError()));
-        int size = sizeof(address);
-        if (getsockname(listener.value, reinterpret_cast<sockaddr*>(&address), &size)) throw std::runtime_error("Cannot read broadcast port");
-        port = ntohs(address.sin_port);
+        const auto address = asio::ip::make_address_v4(config.broadcastBind);
+        listener.open(net::tcp::v4());
+#ifdef _WIN32
+        listener.set_option(asio::detail::socket_option::boolean<SOL_SOCKET, SO_EXCLUSIVEADDRUSE>(true));
+#endif
+        listener.bind({address, config.broadcastPort});
+        listener.listen();
+        port = listener.local_endpoint().port();
         server = std::thread([this] { Serve(); });
     }
     void Close(Session& session) {
@@ -318,17 +312,17 @@ struct WebRtcBroadcaster::Impl {
             return result;
         });
     }
-    void Handle(SOCKET client) {
+    void Handle(net::tcp::socket& client) {
         try {
-            auto request = ReadRequest(client, stopping);
+            auto request = ReadRequest(http, client, stopping);
             if (request.method == "DELETE" && request.path.starts_with("/session/")) {
                 const auto id = request.path.substr(9);
                 const auto it = std::find_if(sessions.begin(), sessions.end(), [&](const auto& s) { return s->id == id; });
-                if (it == sessions.end()) { Respond(client, 404, "text/plain", "Unknown session"); return; }
-                Close(**it); sessions.erase(it); Respond(client, 204, "text/plain", ""); return;
+                if (it == sessions.end()) { Respond(http, client, 404, "text/plain", "Unknown session"); return; }
+                Close(**it); sessions.erase(it); Respond(http, client, 204, "text/plain", ""); return;
             }
             if (request.method != "POST" || request.path != "/offer") {
-                Respond(client, 404, "text/plain", "Use POST /offer or DELETE /session/<id>"); return;
+                Respond(http, client, 404, "text/plain", "Use POST /offer or DELETE /session/<id>"); return;
             }
             if (request.contentType != "application/sdp") throw HttpError(415, "Content-Type must be application/sdp");
             if (sessions.size() >= static_cast<size_t>(config.broadcastMaxClients)) throw HttpError(503, "Client limit reached; disconnect an existing client or try again later");
@@ -339,28 +333,24 @@ struct WebRtcBroadcaster::Impl {
             catch (...) { Close(*session); throw; }
             const auto location = "Location: /session/" + session->id + "\r\n";
             sessions.push_back(std::move(session));
-            Respond(client, 200, "application/sdp", answer, location);
-        } catch (const HttpError& e) { Respond(client, e.status, "text/plain", e.what()); }
+            Respond(http, client, 200, "application/sdp", answer, location);
+        } catch (const HttpError& e) { Respond(http, client, e.status, "text/plain", e.what()); }
         catch (const std::exception& e) {
             std::cerr << "Broadcast client negotiation: " << e.what() << '\n';
-            Respond(client, 400, "text/plain", "Cannot negotiate this WebRTC offer");
+            Respond(http, client, 400, "text/plain", "Cannot negotiate this WebRTC offer");
         }
     }
     void Serve() {
         try {
             while (!stopping) {
                 Prune();
-                fd_set readable; FD_ZERO(&readable); FD_SET(listener.value, &readable);
-                timeval timeout{0, 200000};
-                const int result = select(0, &readable, nullptr, nullptr, &timeout);
-                if (result == SOCKET_ERROR) throw std::runtime_error("Broadcast listener select failed");
-                if (!result) continue;
-                Socket client{accept(listener.value, nullptr, nullptr)};
-                if (client.value == INVALID_SOCKET) throw std::runtime_error("Broadcast listener accept failed");
-                DWORD milliseconds = 500;
-                setsockopt(client.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&milliseconds), sizeof(milliseconds));
-                setsockopt(client.value, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&milliseconds), sizeof(milliseconds));
-                Handle(client.value);
+                net::tcp::socket client(http);
+                const auto result = net::RunFor(http, listener, std::chrono::milliseconds(200), [&](auto done) {
+                    listener.async_accept(client, done);
+                });
+                if (result.error == asio::error::timed_out) continue;
+                if (result.error) throw std::system_error(result.error, "Broadcast listener accept failed");
+                Handle(client);
             }
         } catch (const std::exception& e) { std::lock_guard lock(errorMutex); error = e.what(); }
     }

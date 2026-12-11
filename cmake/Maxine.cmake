@@ -37,6 +37,9 @@ file(READ "${CMAKE_SOURCE_DIR}/config/sample.ini" runtime_config)
 string(REGEX REPLACE "(^|\n)sender=[^\n]*"
   "\\1sender=192.168.68.61" runtime_config "${runtime_config}")
 set(RECEIVER_BROADCAST_BIND "" CACHE STRING "Optional local IPv4 bind address for generated runtime configuration")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RECEIVER_BROADCAST_BIND STREQUAL "")
+  set(RECEIVER_BROADCAST_BIND "127.0.0.1")
+endif()
 if(NOT RECEIVER_BROADCAST_BIND STREQUAL "")
   string(REGEX REPLACE "(^|\n)broadcast_bind=[^\n]*"
     "\\1broadcast_bind=${RECEIVER_BROADCAST_BIND}" runtime_config "${runtime_config}")

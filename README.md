@@ -1,17 +1,56 @@
 # RoverReceiver
 
-A Windows x64 C++20 receiver for [RoverVision](https://github.com/khunguraharman/RoverVision).
-One `receiver.exe` receives VP8 video and optional Opus audio through native libwebrtc.
+A C++20 receiver for [RoverVision](https://github.com/khunguraharman/RoverVision) on 64-bit Windows and Linux.
+The receiver accepts VP8 video and optional Opus audio through native libwebrtc.
 OpenCV runs YuNet face detection and SFace embeddings on CUDA, then compares embeddings with locally enrolled identities.
 NVIDIA Maxine denoises decoded audio inside the same process before speaker playback.
 
-## Build in an IDE
+## Build on Linux
+
+Install Ninja, a CUDA-compatible C++ compiler, Python 3, Git, pkg-config,
+libcurl development headers, standalone Asio, and PortAudio development headers.
+On Ubuntu the corresponding library packages are `libcurl4-openssl-dev`,
+`libasio-dev`, and `portaudio19-dev`. For the preview window, install
+`libgtk-3-dev`, then configure and rebuild so OpenCV detects GTK. Check that
+CMake reports `GUI: GTK3`. If OpenCV has no window backend, the receiver
+prints a warning and runs without a preview.
+
+Initialize the submodules and copy `docs/CMakeUserPresets.example.json` to
+`CMakeUserPresets.json`. Set the CUDA, cuDNN, and Maxine paths in
+`linux-local-sdk-paths`. For Maxine Linux 3.0, set `MAXINE_ROOT` to the extracted
+`Audio_Effects_SDK` directory, `MAXINE_DLL` to `nvafx/lib/libnv_audiofx.so`
+under that root, and `MAXINE_MODEL` to the downloaded 48 kHz denoiser package
+for your GPU. Install the denoiser feature inside `features/denoiser`.
+
+```bash
+cmake --preset linux-local-debug
+cmake --build --preset linux-local-debug
+ctest --preset linux-local-debug
+```
+
+Use `linux-local-release` for Release. The executable is at
+`build/linux-x64/<debug-or-release>/bin/receiver`. Use `--no-preview` for
+headless broadcasting. The Linux broadcast listener defaults to `127.0.0.1:8081`.
+
+## Build on Windows
 
 Install Visual Studio Desktop development with C++ (including CMake tools),
 Ninja, Git, CUDA Toolkit, cuDNN development SDK, the external Maxine installation
 (described below), and Windows SDK 10.0.28000.0 with Debugging Tools (required by the
 pinned upstream WebRTC toolchain). Open this repository as a
 **CMake folder** in Visual Studio or another CMake-capable IDE.
+
+Install libcurl, standalone Asio, and PortAudio. For example, with vcpkg and the
+MSVC static runtime, use the `x64-windows-static` triplet:
+
+```bat
+vcpkg install "curl:x64-windows-static" asio:x64-windows-static portaudio:x64-windows-static
+```
+
+Set `CMAKE_TOOLCHAIN_FILE` to your vcpkg installation's
+`scripts/buildsystems/vcpkg.cmake` and `VCPKG_TARGET_TRIPLET` to
+`x64-windows-static` in the local preset's cache variables before configuring a
+fresh build directory.
 
 Initialize the pinned source submodules once, or clone with `--recurse-submodules`:
 
@@ -166,8 +205,9 @@ initializes these from the configured SDK paths; they can be changed in the INI
 for a different runtime installation without rebuilding. The tracked
 `config/sample.ini` uses generic `C:/SDKs/Maxine` paths and is the source of
 default settings. Generated configurations use the Rover's fixed sender address,
-`192.168.68.61`. Set `RECEIVER_BROADCAST_BIND` in `CMakeUserPresets.json` to
-override the sample's `0.0.0.0` listener address for this computer. Run
+`192.168.68.61`. Generated Linux configurations bind to `127.0.0.1` by default.
+Set `RECEIVER_BROADCAST_BIND` in `CMakeUserPresets.json` to override the
+generated listener address. Run
 `receiver.exe` without `--config` to use the generated configuration beside it.
 For a custom configuration, copy `config/sample.ini` to `config/local.ini`, edit
 the sender and generic Maxine paths, then run from the checkout:
@@ -252,8 +292,7 @@ broadcast_port=8081
 broadcast_max_clients=4
 ```
 
-`broadcast_bind` defaults to this PC's reserved LAN address, `192.168.68.68`.
-Use `127.0.0.1` for local-only signaling. Port `0` chooses a free TCP port, printed at startup.
+On Linux, `broadcast_bind` defaults to `127.0.0.1` for local-only signaling. Port `0` chooses a free TCP port, printed at startup.
 `broadcast_max_clients` accepts 1-16; the default is four. Each client adds encoding
 and network cost. `--no-broadcast` disables the server. Allow inbound TCP 8081
 and UDP 51200-51300 through the receiver's private-network firewall, alongside
@@ -291,7 +330,7 @@ recognition falls behind. Recognition therefore need not run on every source fra
 A clocked audio device pulls WebRTC audio every 10 ms without outputting the raw
 mix. Track callbacks copy PCM into a six-block bounded queue. A separate worker
 downmixes, assembles model frames, denoises, and submits 10-ms PCM blocks for
-Windows playback. Queue overflow drops old blocks, resets denoiser state, and
+PortAudio playback. Queue overflow drops old blocks, resets denoiser state, and
 discards partial blocks to avoid accumulating latency. Drops and processing times
 are reported every two seconds. Vision processing time is not capture-to-result
 latency. Outgoing audio and video share a WebRTC stream and local clock. Processing and

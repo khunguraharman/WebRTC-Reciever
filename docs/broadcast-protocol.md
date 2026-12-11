@@ -1,7 +1,9 @@
 # Processed WebRTC stream
 
-The receiver exposes HTTP signaling on `broadcast_bind:broadcast_port` (default
-`192.168.68.68:8081`) and direct WebRTC media on UDP 51200-51300. Use a trusted LAN.
+The receiver exposes HTTP signaling on `broadcast_bind:broadcast_port`
+and direct WebRTC media on UDP 51200-51300. Linux builds default to
+`127.0.0.1:8081` for local signaling. Use a trusted LAN when configuring
+a LAN listener.
 The client application is maintained in a separate project. This application
 exposes only the signaling API and outgoing media; it serves no player or web UI.
 There is no authentication, TLS termination, CORS API, STUN server, or TURN relay.
