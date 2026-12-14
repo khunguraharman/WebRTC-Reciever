@@ -60,4 +60,8 @@ video source helper from the submodule for broadcasting and loopback tests. The 
 Debug and Release compile both libraries with the MSVC standard library and
 matching static CRT settings: `/MTd` in Debug and `/MT` in Release. Debug enables
 symbols, disables optimization, and keeps debug checks and STL iterator checks.
-No hardware VP8 decoder is assumed.
+By default no hardware VP8 decoder is assumed. `RECEIVER_USE_CUDACODEC=ON`
+selects the asynchronous OpenCV/NVDEC decoder adapter and offers incoming VP8
+and H.264 constrained baseline. It downloads decoded BGRA and converts to I420
+for the existing sinks; outgoing VP8 encoding remains software-based. See the
+README for SDK requirements, buffering and validation.
