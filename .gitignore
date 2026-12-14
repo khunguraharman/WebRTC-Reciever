@@ -1,3 +1,6 @@
+# VS Code local settings
+/.vscode/
+
 # Visual Studio local settings and caches
 .vs/
 *.suo
@@ -84,5 +87,8 @@ CMakeUserPresets.json
 /third_party/webrtc/.gclient_previous_custom_deps
 /third_party/webrtc/.gclient_previous_sync_on_branch
 /third_party/webrtc/.cmake-sync-revision
+/third_party/webrtc/.cmake-sync-revision-*
+/third_party/webrtc/.cmake-sync.lock
+/third_party/webrtc/_bad_scm/
 /third_party/webrtc/.cipd/
 /third_party/webrtc/_gclient_*/

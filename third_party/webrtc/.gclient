@@ -7,4 +7,3 @@ solutions = [{
     "checkout_configuration": "minimal",
   },
 }]
-target_os = ["win"]

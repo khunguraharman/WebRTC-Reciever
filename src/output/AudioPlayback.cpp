@@ -1,47 +1,81 @@
 #include <roverreceiver/output/AudioPlayback.hpp>
-#include <windows.h>
-#include <mmsystem.h>
-#include <array>
+#include <portaudio.h>
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <stdexcept>
+#include <string>
+
 namespace roverreceiver {
+namespace {
+constexpr size_t frameSamples = 480;
+constexpr size_t slotCount = 7; // One empty slot distinguishes a full queue from an empty queue.
+
+void Check(PaError error, const char* operation) {
+    if (error != paNoError)
+        throw std::runtime_error(std::string(operation) + ": " + Pa_GetErrorText(error) +
+                                 "; use --no-playback if no speaker is available");
+}
+}
+
 struct AudioPlayback::Impl {
-    struct Slot { WAVEHDR header{}; std::array<int16_t, 480> samples{}; bool prepared = false; };
-    HWAVEOUT device = nullptr;
-    std::array<Slot, 6> slots;
-    size_t next = 0;
+    PaStream* stream = nullptr;
+    bool initialized = false;
+    std::array<std::array<int16_t, frameSamples>, slotCount> slots{};
+    // Write publishes slots to the PortAudio callback, which releases each consumed slot.
+    std::atomic<size_t> read{0}, write{0};
+    size_t consumed = 0;
+
     ~Impl() {
-        if (!device) return;
-        waveOutReset(device);
-        for (auto& s : slots) if (s.prepared) waveOutUnprepareHeader(device, &s.header, sizeof(s.header));
-        waveOutClose(device);
+        if (stream) {
+            Pa_AbortStream(stream);
+            Pa_CloseStream(stream);
+        }
+        if (initialized) Pa_Terminate();
+    }
+
+    static int Render(const void*, void* output, unsigned long frames,
+                      const PaStreamCallbackTimeInfo*, PaStreamCallbackFlags, void* context) {
+        auto& self = *static_cast<Impl*>(context);
+        auto* samples = static_cast<int16_t*>(output);
+        size_t remaining = frames;
+        while (remaining) {
+            const auto slot = self.read.load(std::memory_order_relaxed);
+            if (slot == self.write.load(std::memory_order_acquire)) {
+                std::fill_n(samples, remaining, 0);
+                break;
+            }
+            const auto count = std::min(remaining, frameSamples - self.consumed);
+            std::copy_n(self.slots[slot].data() + self.consumed, count, samples);
+            remaining -= count;
+            samples += count;
+            self.consumed += count;
+            if (self.consumed == frameSamples) {
+                self.consumed = 0;
+                self.read.store((slot + 1) % slotCount, std::memory_order_release);
+            }
+        }
+        return paContinue;
     }
 };
+
 AudioPlayback::AudioPlayback() : impl_(std::make_unique<Impl>()) {
-    WAVEFORMATEX format{};
-    format.wFormatTag = WAVE_FORMAT_PCM; format.nChannels = 1; format.nSamplesPerSec = 48000;
-    format.wBitsPerSample = 16; format.nBlockAlign = 2; format.nAvgBytesPerSec = 96000;
-    if (waveOutOpen(&impl_->device, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR)
-        throw std::runtime_error("Cannot open 48-kHz audio playback device; use --no-playback if no speaker is available");
+    Check(Pa_Initialize(), "Cannot initialize PortAudio");
+    impl_->initialized = true;
+    Check(Pa_OpenDefaultStream(&impl_->stream, 0, 1, paInt16, 48000, frameSamples,
+                               Impl::Render, impl_.get()), "Cannot open 48-kHz audio playback device");
+    Check(Pa_StartStream(impl_->stream), "Cannot start audio playback");
 }
+
 AudioPlayback::~AudioPlayback() = default;
+
 bool AudioPlayback::Write(std::span<const int16_t> samples) {
-    if (samples.size() != 480) throw std::runtime_error("Playback requires 10-ms mono frames");
-    auto& slot = impl_->slots[impl_->next];
-    if (slot.prepared && !(slot.header.dwFlags & WHDR_DONE)) return false;
-    if (slot.prepared) {
-        if (waveOutUnprepareHeader(impl_->device, &slot.header, sizeof(slot.header)) != MMSYSERR_NOERROR)
-            throw std::runtime_error("Cannot release audio playback buffer");
-        slot.prepared = false;
-    }
-    std::copy(samples.begin(), samples.end(), slot.samples.begin());
-    slot.header = {}; slot.header.lpData = reinterpret_cast<char*>(slot.samples.data());
-    slot.header.dwBufferLength = static_cast<DWORD>(samples.size_bytes());
-    if (waveOutPrepareHeader(impl_->device, &slot.header, sizeof(slot.header)) != MMSYSERR_NOERROR)
-        throw std::runtime_error("Cannot prepare audio playback buffer");
-    slot.prepared = true;
-    if (waveOutWrite(impl_->device, &slot.header, sizeof(slot.header)) != MMSYSERR_NOERROR)
-        throw std::runtime_error("Cannot submit audio playback buffer");
-    impl_->next = (impl_->next + 1) % impl_->slots.size(); return true;
+    if (samples.size() != frameSamples) throw std::runtime_error("Playback requires 10-ms mono frames");
+    const auto slot = impl_->write.load(std::memory_order_relaxed);
+    const auto next = (slot + 1) % slotCount;
+    if (next == impl_->read.load(std::memory_order_acquire)) return false;
+    std::copy(samples.begin(), samples.end(), impl_->slots[slot].begin());
+    impl_->write.store(next, std::memory_order_release);
+    return true;
 }
 }

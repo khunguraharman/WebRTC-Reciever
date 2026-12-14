@@ -16,6 +16,34 @@
       }
     },
     {
+      "name": "linux-local-sdk-paths",
+      "hidden": true,
+      "cacheVariables": {
+        "CUDAToolkit_ROOT": "/usr/local/cuda-13.1",
+        "CUDNN_ROOT": "/usr",
+        "CUDNN_INCLUDE_DIR": "/usr/include/x86_64-linux-gnu",
+        "CUDNN_LIBRARY": "/usr/lib/x86_64-linux-gnu/libcudnn.so",
+        "CUDNN_RUNTIME_DIR": "/usr/lib/x86_64-linux-gnu",
+        "MAXINE_ROOT": "/opt/nvidia/maxine/Audio_Effects_SDK",
+        "MAXINE_DLL": "/opt/nvidia/maxine/Audio_Effects_SDK/nvafx/lib/libnv_audiofx.so",
+        "MAXINE_MODEL": "/opt/nvidia/maxine/Audio_Effects_SDK/features/denoiser/models/sm_86/denoiser_48k.trtpkg"
+      }
+    },
+    {
+      "name": "linux-local-release",
+      "inherits": [
+        "linux-local-sdk-paths",
+        "linux-release"
+      ]
+    },
+    {
+      "name": "linux-local-debug",
+      "inherits": [
+        "linux-local-sdk-paths",
+        "linux-debug"
+      ]
+    },
+    {
       "name": "windows-local-release",
       "inherits": ["local-sdk-paths", "windows-release"]
     },
@@ -25,10 +53,14 @@
     }
   ],
   "buildPresets": [
+    {"name": "linux-local-release", "configurePreset": "linux-local-release", "jobs": 12},
+    {"name": "linux-local-debug", "configurePreset": "linux-local-debug", "jobs": 12},
     {"name": "windows-local-release", "configurePreset": "windows-local-release", "jobs": 12},
     {"name": "windows-local-debug", "configurePreset": "windows-local-debug", "jobs": 12}
   ],
   "testPresets": [
+    {"name": "linux-local-release", "configurePreset": "linux-local-release", "output": {"outputOnFailure": true}},
+    {"name": "linux-local-debug", "configurePreset": "linux-local-debug", "output": {"outputOnFailure": true}},
     {"name": "windows-local-release", "configurePreset": "windows-local-release", "output": {"outputOnFailure": true}},
     {"name": "windows-local-debug", "configurePreset": "windows-local-debug", "output": {"outputOnFailure": true}}
   ]

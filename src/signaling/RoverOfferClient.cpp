@@ -1,45 +1,86 @@
 #include <roverreceiver/signaling/RoverOfferClient.hpp>
-#include <windows.h>
-#include <winhttp.h>
+#include <curl/curl.h>
+#include <exception>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 
 namespace roverreceiver {
 namespace {
-struct Close { void operator()(void* h) const { if (h) WinHttpCloseHandle(h); } };
-using Handle = std::unique_ptr<void, Close>;
-void Check(BOOL ok, const char* action) {
-    if (!ok) throw std::runtime_error(std::string(action) + ": Windows error " + std::to_string(GetLastError()));
+void Check(CURLcode code) {
+    if (code != CURLE_OK)
+        throw std::runtime_error(std::string("RoverVision HTTP request failed: ") + curl_easy_strerror(code));
+}
+
+struct CurlRuntime {
+    CurlRuntime() { Check(curl_global_init(CURL_GLOBAL_DEFAULT)); }
+    ~CurlRuntime() { curl_global_cleanup(); }
+};
+
+struct Response {
+    std::string body;
+    bool tooLarge = false;
+    std::exception_ptr error;
+};
+
+size_t WriteResponse(char* data, size_t size, size_t count, void* context) noexcept {
+    auto& response = *static_cast<Response*>(context);
+    const auto bytes = size * count;
+    if (bytes > 65536 - response.body.size()) {
+        response.tooLarge = true;
+        return 0;
+    }
+    try {
+        response.body.append(data, bytes);
+        return bytes;
+    } catch (...) {
+        response.error = std::current_exception();
+        return 0;
+    }
 }
 }
+
 std::string RoverOfferClient::Exchange(const Config& c, const std::string& offer) {
-    if (offer.empty() || offer.size() > 32768) throw std::runtime_error("SDP offer is empty or exceeds RoverVision's 32-KiB limit");
-    Handle session(WinHttpOpen(L"RoverReceiver/0.1", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0));
-    Check(session != nullptr, "WinHttpOpen");
-    Check(WinHttpSetTimeouts(session.get(), c.timeoutSeconds * 1000, c.timeoutSeconds * 1000,
-                            c.timeoutSeconds * 1000, c.timeoutSeconds * 1000), "Set HTTP timeouts");
-    const std::wstring host(c.sender.begin(), c.sender.end());
-    Handle connection(WinHttpConnect(session.get(), host.c_str(), c.signalingPort, 0));
-    Check(connection != nullptr, "WinHttpConnect");
-    Handle request(WinHttpOpenRequest(connection.get(), L"POST", L"/offer", nullptr, nullptr, nullptr, 0));
-    Check(request != nullptr, "WinHttpOpenRequest");
-    DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    Check(WinHttpSetOption(request.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect)), "Disable redirects");
-    Check(WinHttpSendRequest(request.get(), L"Content-Type: application/sdp\r\n", static_cast<DWORD>(-1),
-          const_cast<char*>(offer.data()), static_cast<DWORD>(offer.size()), static_cast<DWORD>(offer.size()), 0), "POST /offer");
-    Check(WinHttpReceiveResponse(request.get(), nullptr), "Receive SDP answer");
-    DWORD status = 0, bytes = sizeof(status);
-    Check(WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            nullptr, &status, &bytes, nullptr), "Read HTTP status");
-    std::string answer;
-    char buffer[4096];
-    do {
-        Check(WinHttpReadData(request.get(), buffer, sizeof(buffer), &bytes), "Read SDP answer");
-        if (answer.size() + bytes > 65536) throw std::runtime_error("SDP response exceeds 64 KiB");
-        answer.append(buffer, bytes);
-    } while (bytes);
-    if (status != 200) throw std::runtime_error("RoverVision HTTP " + std::to_string(status) + ": " + answer);
-    if (!answer.starts_with("v=0")) throw std::runtime_error("RoverVision returned an invalid SDP answer");
-    return answer;
+    if (offer.empty() || offer.size() > 32768)
+        throw std::runtime_error("SDP offer is empty or exceeds RoverVision's 32-KiB limit");
+
+    static const CurlRuntime runtime;
+    std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> url(curl_url(), curl_url_cleanup);
+    const auto port = std::to_string(c.signalingPort);
+    if (!url || curl_url_set(url.get(), CURLUPART_SCHEME, "http", 0) ||
+        curl_url_set(url.get(), CURLUPART_HOST, c.sender.c_str(), 0) ||
+        curl_url_set(url.get(), CURLUPART_PORT, port.c_str(), 0) ||
+        curl_url_set(url.get(), CURLUPART_PATH, "/offer", 0))
+        throw std::runtime_error("Cannot construct RoverVision offer URL");
+
+    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
+        curl_slist_append(nullptr, "Content-Type: application/sdp"), curl_slist_free_all);
+    Response response;
+    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> request(curl_easy_init(), curl_easy_cleanup);
+    if (!request || !headers) throw std::runtime_error("Cannot initialize RoverVision HTTP request");
+    Check(curl_easy_setopt(request.get(), CURLOPT_CURLU, url.get()));
+    Check(curl_easy_setopt(request.get(), CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1));
+    Check(curl_easy_setopt(request.get(), CURLOPT_PROXY, ""));
+    Check(curl_easy_setopt(request.get(), CURLOPT_FOLLOWLOCATION, 0L));
+    Check(curl_easy_setopt(request.get(), CURLOPT_NOSIGNAL, 1L));
+    Check(curl_easy_setopt(request.get(), CURLOPT_TIMEOUT, static_cast<long>(c.timeoutSeconds)));
+    Check(curl_easy_setopt(request.get(), CURLOPT_USERAGENT, "RoverReceiver/0.1"));
+    Check(curl_easy_setopt(request.get(), CURLOPT_HTTPHEADER, headers.get()));
+    Check(curl_easy_setopt(request.get(), CURLOPT_POSTFIELDS, offer.c_str()));
+    Check(curl_easy_setopt(request.get(), CURLOPT_POSTFIELDSIZE, static_cast<long>(offer.size())));
+    Check(curl_easy_setopt(request.get(), CURLOPT_WRITEFUNCTION, WriteResponse));
+    Check(curl_easy_setopt(request.get(), CURLOPT_WRITEDATA, &response));
+    const auto result = curl_easy_perform(request.get());
+    if (response.tooLarge) throw std::runtime_error("SDP response exceeds 64 KiB");
+    if (response.error) std::rethrow_exception(response.error);
+    Check(result);
+
+    long status = 0;
+    Check(curl_easy_getinfo(request.get(), CURLINFO_RESPONSE_CODE, &status));
+    if (status != 200)
+        throw std::runtime_error("RoverVision HTTP " + std::to_string(status) + ": " + response.body);
+    if (!response.body.starts_with("v=0"))
+        throw std::runtime_error("RoverVision returned an invalid SDP answer");
+    return std::move(response.body);
 }
 }

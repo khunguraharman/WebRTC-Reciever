@@ -1,7 +1,7 @@
 set(modes explicit missing_cuda missing_cudnn invalid_cuda invalid_cudnn invalid_library invalid_runtime)
 foreach(mode IN LISTS modes)
   execute_process(COMMAND "${CMAKE_COMMAND}"
-    -S "${RECEIVER_ROOT}/tests/cuda-sdk" -B "${TEST_BINARY_DIR}/${mode}" -G Ninja
+    -S "${RECEIVER_ROOT}/tests/cuda-sdk" -B "${TEST_BINARY_DIR}/${mode}" -G Ninja "-DCMAKE_MAKE_PROGRAM=${NINJA}"
     "-DCMAKE_CXX_COMPILER=${HOST_COMPILER}" "-DCUDAToolkit_ROOT=${TOOLKIT_ROOT}"
     "-DCUDNN_INCLUDE_DIR=${SDK_INCLUDE_DIR}" "-DCUDNN_LIBRARY=${SDK_LIBRARY}"
     "-DCUDNN_RUNTIME_DIR=${SDK_RUNTIME_DIR}" "-DRECEIVER_ROOT=${RECEIVER_ROOT}" "-DSDK_ROOT=${SDK_ROOT}" "-DMODE=${mode}"

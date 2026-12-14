@@ -15,7 +15,7 @@ selects the same device on its own thread. Conversion, alignment, NMS and
 embedding comparison use the CPU. All GUI calls run on the main thread.
 
 Audio: Opus -> libwebrtc NetEq -> AudioSink -> fixed-capacity PCM queue -> normalized
-mono floats -> model-sized Maxine frames -> PCM16 -> outgoing audio source + bounded Windows waveOut buffers.
+mono floats -> model-sized Maxine frames -> PCM16 -> outgoing audio source + bounded PortAudio buffers.
 The clocked AudioDeviceModule drives decoding even when no physical speaker is
 available. It discards the unprocessed mix. Playback only receives processed PCM.
 
