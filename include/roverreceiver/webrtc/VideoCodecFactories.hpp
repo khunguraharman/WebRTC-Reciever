@@ -6,6 +6,9 @@
 #include <memory>
 
 namespace roverreceiver {
+#ifdef RECEIVER_USE_CUDACODEC_ENCODER
+std::unique_ptr<webrtc::VideoEncoderFactory> CreateCudaEncoderFactory();
+#endif
 #ifdef RECEIVER_USE_CUDACODEC
 std::unique_ptr<webrtc::VideoDecoderFactory> CreateCudaDecoderFactory();
 #endif
@@ -13,6 +16,13 @@ std::unique_ptr<webrtc::VideoDecoderFactory> CreateCudaDecoderFactory();
 // video factory wrappers are separate GN targets. The Rover protocol uses VP8.
 inline std::unique_ptr<webrtc::VideoEncoderFactory> CreateVp8EncoderFactory() {
     return std::make_unique<webrtc::VideoEncoderFactoryTemplate<webrtc::LibvpxVp8EncoderTemplateAdapter>>();
+}
+inline std::unique_ptr<webrtc::VideoEncoderFactory> CreateBroadcastEncoderFactory() {
+#ifdef RECEIVER_USE_CUDACODEC_ENCODER
+    return CreateCudaEncoderFactory();
+#else
+    return CreateVp8EncoderFactory();
+#endif
 }
 inline std::unique_ptr<webrtc::VideoDecoderFactory> CreateVp8DecoderFactory() {
 #ifdef RECEIVER_USE_CUDACODEC

@@ -63,5 +63,8 @@ symbols, disables optimization, and keeps debug checks and STL iterator checks.
 By default no hardware VP8 decoder is assumed. `RECEIVER_USE_CUDACODEC=ON`
 selects the asynchronous OpenCV/NVDEC decoder adapter and offers incoming VP8
 and H.264 constrained baseline. It downloads decoded BGRA and converts to I420
-for the existing sinks; outgoing VP8 encoding remains software-based. See the
+for the existing sinks; outgoing encoding is independently selected by `RECEIVER_USE_CUDACODEC_ENCODER`.
+When enabled, a WebRTC encoder adapter sends cudacodec/NVENC H.264 packets
+directly to WebRTC. The writer is reopened for keyframe and rate-change
+requests because the pinned OpenCV API exposes no live encoder controls. See the
 README for SDK requirements, buffering and validation.

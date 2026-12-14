@@ -63,6 +63,10 @@ add_library(receiver_media STATIC
   src/video/VideoPipeline.cpp src/vision/FaceRecognizer.cpp
   src/audio/AudioPipeline.cpp)
 target_include_directories(receiver_media PUBLIC include)
+if(RECEIVER_USE_CUDACODEC_ENCODER)
+  target_sources(receiver_media PRIVATE src/webrtc/CudaVideoEncoder.cpp)
+  target_compile_definitions(receiver_media PUBLIC RECEIVER_USE_CUDACODEC_ENCODER=1)
+endif()
 if(RECEIVER_USE_CUDACODEC)
   target_sources(receiver_media PRIVATE src/webrtc/CudaVideoDecoder.cpp)
   target_compile_definitions(receiver_media PUBLIC RECEIVER_USE_CUDACODEC=1)
@@ -90,6 +94,13 @@ add_custom_target(receiver_configuration
   VERBATIM)
 add_dependencies(receiver receiver_configuration)
 if(BUILD_TESTING)
+  if(RECEIVER_USE_CUDACODEC_ENCODER)
+    add_executable(receiver_cuda_encoder_tests tests/CudaEncoderTests.cpp)
+    target_link_libraries(receiver_cuda_encoder_tests PRIVATE receiver_media)
+    receiver_stage_cuda(receiver_cuda_encoder_tests)
+    add_test(NAME cudacodec_encoder COMMAND receiver_cuda_encoder_tests)
+    set_tests_properties(cudacodec_encoder PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+  endif()
   add_test(NAME video_codec_sdk_paths COMMAND "${CMAKE_COMMAND}"
     "-DRECEIVER_ROOT=${CMAKE_SOURCE_DIR}"
     "-DTEST_BINARY_DIR=${CMAKE_BINARY_DIR}/video-codec-sdk-path-tests"
