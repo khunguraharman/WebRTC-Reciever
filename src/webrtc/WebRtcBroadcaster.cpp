@@ -217,7 +217,7 @@ struct WebRtcBroadcaster::Impl {
             device = webrtc::make_ref_counted<ClockedAudioDevice>();
             factory = webrtc::CreatePeerConnectionFactory(network.get(), signaling.get(), device,
                 webrtc::CreateBuiltinAudioEncoderFactory(), webrtc::CreateBuiltinAudioDecoderFactory(),
-                CreateVp8EncoderFactory(), CreateVp8DecoderFactory(), nullptr, nullptr);
+                CreateBroadcastEncoderFactory(), CreateVp8DecoderFactory(), nullptr, nullptr);
             if (!factory) throw std::runtime_error("Cannot create broadcast WebRTC factory");
             video = webrtc::make_ref_counted<VideoSource>(); audio = webrtc::make_ref_counted<AudioSource>();
         });
@@ -287,7 +287,11 @@ struct WebRtcBroadcaster::Impl {
         });
         Await(remoteDone, config.timeoutSeconds);
         Invoke(*signaling, [&] {
+#ifdef RECEIVER_USE_CUDACODEC_ENCODER
+            AddTrack(session, factory->CreateVideoTrack(video, "processed-video"), webrtc::MediaType::VIDEO, "H264");
+#else
             AddTrack(session, factory->CreateVideoTrack(video, "processed-video"), webrtc::MediaType::VIDEO, "VP8");
+#endif
             if (config.audio && audioSections)
                 AddTrack(session, factory->CreateAudioTrack("processed-audio", audio.get()), webrtc::MediaType::AUDIO, "opus");
             for (const auto& t : session.peer->GetTransceivers()) if (!t->sender()->track()) {

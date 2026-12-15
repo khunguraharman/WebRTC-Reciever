@@ -199,6 +199,10 @@ std::string ConnectClient(roverreceiver::WebRtcReceiver& client, unsigned short 
     const auto headerEnd = response.find("\r\n\r\n"), location = response.find("Location: ");
     Require(headerEnd != std::string::npos && location != std::string::npos, "Client answer missing headers");
     auto answer = response.substr(headerEnd + 4);
+#ifdef RECEIVER_USE_CUDACODEC_ENCODER
+    Require(answer.find("H264/90000") != std::string::npos && answer.find("VP8/90000") == std::string::npos,
+            "NVENC broadcast must negotiate H264 without VP8 fallback");
+#endif
     Require(answer.find("a=sendonly") != std::string::npos && answer.find("a=candidate:") != std::string::npos,
             "Broadcast must send media with complete ICE candidates");
     client.AcceptAnswer(answer);
@@ -328,7 +332,7 @@ int main(int argc, char** argv) {
                 Require(Http(silentBroadcast.Port(), "DELETE", session).starts_with("HTTP/1.1 204 "), "Cannot close video-only broadcast");
             }
             Require(broadcast.Error().empty(), "Broadcast signaling server failed");
-            std::cout << "Broadcast passed: two clients, annotated VP8 and processed Opus, headless output, client limit, session cleanup.\n";
+            std::cout << "Broadcast passed: two clients, annotated video and processed Opus, headless output, client limit, session cleanup.\n";
             std::cout << "Loopback passed: HTTP offer/answer, ICE/DTLS/SRTP, " << videoFrames << " decoded VP8 frames and " << audibleBlocks << " audible Opus blocks.\n";
         }
         webrtc::CleanupSSL(); return 0;

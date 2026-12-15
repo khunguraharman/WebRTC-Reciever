@@ -96,7 +96,13 @@ struct WebRtcReceiver::Impl : webrtc::PeerConnectionObserver {
         if (!track.ok()) throw std::runtime_error(track.error().message());
         auto caps = factory->GetRtpReceiverCapabilities(type);
         std::vector<webrtc::RtpCodecCapability> codecs;
-        for (const auto& codec : caps.codecs) if (codec.name == codecName) codecs.push_back(codec);
+        for (const auto& codec : caps.codecs) {
+            bool accepted = codec.name == codecName;
+#ifdef RECEIVER_USE_CUDACODEC
+            accepted |= type == webrtc::MediaType::VIDEO && codec.name == "H264";
+#endif
+            if (accepted) codecs.push_back(codec);
+        }
         if (codecs.empty()) throw std::runtime_error(std::string("WebRTC package lacks ") + codecName);
         auto status = track.value()->SetCodecPreferences(codecs);
         if (!status.ok()) throw std::runtime_error(status.message());
