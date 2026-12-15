@@ -351,3 +351,89 @@ The build dependency checkout is not shipped.
 
 Headers live in `include/roverreceiver`; implementations live in matching `src`
 subfolders. See `docs/architecture.md` and `docs/rovervision-protocol.md`.
+
+### Optional NVDEC video decoding
+
+The default `RECEIVER_USE_CUDACODEC=OFF` uses libvpx for incoming VP8.
+Configure with `-DRECEIVER_USE_CUDACODEC=ON` to select OpenCV cudacodec
+(NVIDIA NVDEC) instead. This also offers H.264 constrained baseline,
+packetization-mode 1, alongside VP8 on the incoming Rover connection. The
+sender chooses one of those negotiated codecs. Outgoing encoding is controlled separately by `RECEIVER_USE_CUDACODEC_ENCODER`.
+
+For example, append these arguments to your normal configure command:
+
+```text
+cmake --preset windows-local-release -DRECEIVER_USE_CUDACODEC=ON -DVIDEO_CODEC_SDK_ROOT=C:/SDK/Video_Codec_SDK
+cmake --build --preset windows-local-release
+ctest --preset windows-local-release --output-on-failure
+```
+
+Download and extract the separate [NVIDIA Video Codec SDK](https://developer.nvidia.com/video-codec-sdk).
+Set `VIDEO_CODEC_SDK_ROOT` to the extracted directory containing `Interface` and
+`Lib`. No copying into the CUDA toolkit is required. Alternatively set
+`VIDEO_CODEC_SDK_INCLUDE_DIR` to the directory containing both `nvcuvid.h` and
+`cuviddec.h`, and `CUDA_nvcuvid_LIBRARY` to the Windows SDK import library or
+the NVIDIA driver's `libnvcuvid.so` on Linux. These cache variables can also
+be added to the shared `local-sdk-paths.cacheVariables` in CMakeUserPresets.json. A compatible
+NVIDIA display driver and GPU with support for the negotiated codec are
+required at runtime. Configuration fails if cudacodec/NVCUVID is unavailable;
+this option does not silently select software decoding.
+
+The adapter feeds assembled WebRTC frames through a bounded raw packet
+source. Decoding runs asynchronously because cudacodec may buffer output
+until another packet arrives. RTP timestamps, NTP timestamps and rotation
+are carried to the decoded callbacks. Input overflow or decoding failure
+reports an error to WebRTC and requires decoder reconfiguration/keyframe
+recovery; encoded reference frames are never silently dropped to catch up.
+H.264 is restricted to constrained baseline so output metadata remains in
+input order. VP8 invisible reference frames are decoded without consuming an
+output timestamp.
+
+This first implementation downloads BGRA output and converts to I420 for the
+existing video pipeline; it is hardware decoding, not a GPU-resident processing
+pipeline. Include the download/conversion and cudacodec buffering in latency
+comparisons. Device 0 is used, matching the vision pipeline.
+
+With the option enabled, `cudacodec_factory` checks codec advertisement and
+idle decoder lifecycle. `media_loopback` exercises actual VP8 hardware decoding
+and requires a working NVIDIA GPU/driver. H.264 requires an additional live
+Rover integration check; it is not covered by the VP8 loopback sender.
+
+### Hardware H.264 broadcasting
+
+`RECEIVER_USE_CUDACODEC_ENCODER=ON` uses OpenCV's cudacodec VideoWriter backed
+by NVIDIA NVENC to encode annotated video as H.264. The local user presets
+enable this option. Its default on first configuration follows
+`RECEIVER_USE_CUDACODEC`; explicitly set it OFF for the original libvpx VP8
+broadcast. This does not change incoming Rover codec selection.
+
+The same manually installed Video Codec SDK must contain `Interface/nvEncodeAPI.h`
+and `Lib/win/x64/nvencodeapi.lib` (Linux: `Lib/linux/stubs/x86_64/libnvidia-encode.so`
+or the driver library). CMake validates those paths and enables OpenCV's
+NVCUVENC support. It does not download the SDK. No software encoding fallback
+is selected when the option is enabled.
+
+Processed raw frames pass through a WebRTC encoder adapter into cudacodec;
+its encoded Annex-B H.264 packets are passed directly back to WebRTC for RTP,
+pacing, encryption and retransmission. There is no second encode. Each viewer
+has a separate encoder instance and congestion-control state. The outgoing
+codec is H.264 baseline with packetization-mode 1 and low-latency tuning.
+CPU I420-to-BGRA conversion and a GPU upload remain in this implementation.
+Maxine/Opus audio processing is independent.
+
+The pinned OpenCV writer has no public live bitrate-update or force-IDR method.
+The adapter drains and reopens the writer on bitrate/frame-rate changes,
+resolution changes, keyframe requests, or resume after zero bitrate. This
+preserves frame timestamps and starts a new stream with an IDR/SPS/PPS, but
+adds initialization overhead and may cause latency spikes on changing networks.
+It is a correctness-first workaround, not a claim of optimal WebRTC latency.
+No B-frame output is accepted. The pinned cudacodec writer also uses three
+frames of internal output delay (about 100 ms at 30 fps) even with ultra-low-
+latency tuning. Removing that delay requires extending the OpenCV writer API
+or using NVENC directly; measure end-to-end latency before choosing this path
+for latency-sensitive deployment.
+
+`cudacodec_encoder` checks actual hardware output, timestamp correspondence,
+IDR/SPS/PPS, requested keyframes, rate changes, and pause. `media_loopback`
+checks outgoing H.264 negotiation and processed video delivery to two clients
+when both cudacodec options are enabled. Both require a compatible GPU/driver.

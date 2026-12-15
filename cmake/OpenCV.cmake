@@ -12,11 +12,23 @@ set(OPENCV_DNN_CUDA ON CACHE BOOL "" FORCE)
 set(ENABLE_CUDA_FIRST_CLASS_LANGUAGE ON CACHE BOOL "" FORCE)
 set(CMAKE_CUDA_ARCHITECTURES "86" CACHE STRING "CUDA architectures (86 = RTX 3080)")
 set(OPENCV_EXTRA_MODULES_PATH "${CMAKE_SOURCE_DIR}/third_party/opencv_contrib/modules" CACHE PATH "" FORCE)
+option(RECEIVER_USE_CUDACODEC "Decode incoming WebRTC video with OpenCV/NVDEC" OFF)
+option(RECEIVER_USE_CUDACODEC_ENCODER "Broadcast H.264 using OpenCV/NVENC" ${RECEIVER_USE_CUDACODEC})
+if(RECEIVER_USE_CUDACODEC OR RECEIVER_USE_CUDACODEC_ENCODER)
+  include("${CMAKE_CURRENT_LIST_DIR}/VideoCodecSDK.cmake")
+  receiver_find_video_codec_sdk()
+  list(APPEND OPENCV_CMAKE_HOOKS_DIR "${CMAKE_CURRENT_LIST_DIR}/opencv-hooks")
+endif()
+# The post-detection hook supplies our validated standalone SDK paths. Avoid
+# OpenCV's toolkit-only NVCUVID search; it cannot find an SDK's Interface folder.
 set(WITH_NVCUVID OFF CACHE BOOL "" FORCE)
 set(WITH_NVCUVENC OFF CACHE BOOL "" FORCE)
 set(WITH_CUFFT OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(BUILD_LIST "core,imgproc,imgcodecs,highgui,dnn,objdetect,cudev" CACHE STRING "" FORCE)
+if(RECEIVER_USE_CUDACODEC OR RECEIVER_USE_CUDACODEC_ENCODER)
+  set(BUILD_LIST "${BUILD_LIST},cudacodec" CACHE STRING "" FORCE)
+endif()
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(BUILD_PERF_TESTS OFF CACHE BOOL "" FORCE)
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -39,9 +51,24 @@ set(BUILD_PROTOBUF ON CACHE BOOL "" FORCE)
 set(BUILD_WITH_STATIC_CRT ON CACHE BOOL "" FORCE)
 set(OPENCV_GENERATE_SETUPVARS OFF CACHE BOOL "" FORCE)
 add_subdirectory(third_party/opencv EXCLUDE_FROM_ALL)
+if(RECEIVER_USE_CUDACODEC OR RECEIVER_USE_CUDACODEC_ENCODER)
+  file(READ "${CMAKE_BINARY_DIR}/cvconfig.h" receiver_nvdec_config)
+  if(NOT TARGET opencv_cudacodec OR
+     (RECEIVER_USE_CUDACODEC AND NOT receiver_nvdec_config MATCHES "#define HAVE_NVCUVID") OR
+     (RECEIVER_USE_CUDACODEC_ENCODER AND NOT receiver_nvdec_config MATCHES "#define HAVE_NVCUVENC"))
+    message(FATAL_ERROR "OpenCV NVDEC/NVENC configuration failed despite validated Video Codec SDK paths.")
+  endif()
+  target_include_directories(opencv_cudacodec SYSTEM PRIVATE "${VIDEO_CODEC_SDK_INCLUDE_DIR}")
+endif()
 if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL "13.3")
-  target_compile_options(opencv_core PRIVATE
-    "$<$<COMPILE_LANGUAGE:CUDA>:--pre-include=${CMAKE_SOURCE_DIR}/cmake/compat/OpenCvCuda.cuh>")
+  # cudacodec also builds cudaarithm/cudawarping, which include the same
+  # cudev tuple headers as core. Apply the CCCL shim to every enabled module.
+  foreach(module IN LISTS OPENCV_MODULES_BUILD)
+    if(TARGET ${module})
+      target_compile_options(${module} PRIVATE
+        "$<$<COMPILE_LANGUAGE:CUDA>:--pre-include=${CMAKE_SOURCE_DIR}/cmake/compat/OpenCvCuda.cuh>")
+    endif()
+  endforeach()
 endif()
 file(READ "${CMAKE_BINARY_DIR}/cvconfig.h" receiver_opencv_config)
 if(NOT receiver_opencv_config MATCHES "#define HAVE_CUDA" OR
@@ -62,7 +89,12 @@ if(WIN32)
     message(FATAL_ERROR "CUDA/cuDNN runtime DLLs missing. Supply complete SDKs (check CMakeUserPresets.json).")
   endif()
   list(APPEND RECEIVER_CUDA_RUNTIME_DLLS ${RECEIVER_CUDNN_RUNTIME_DLLS})
+  # All executables share bin/. Their link rules run vcpkg applocal followed
+  # by CUDA DLL staging. Serialize those rules so one process cannot inspect
+  # a DLL while another is replacing it (Windows sharing violation).
+  set_property(GLOBAL APPEND PROPERTY JOB_POOLS receiver_runtime_deploy=1)
   function(receiver_stage_cuda target)
+    set_property(TARGET ${target} PROPERTY JOB_POOL_LINK receiver_runtime_deploy)
     add_custom_command(TARGET ${target} POST_BUILD
       COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${RECEIVER_CUDA_RUNTIME_DLLS} "$<TARGET_FILE_DIR:${target}>"
       COMMAND_EXPAND_LISTS VERBATIM)
@@ -84,7 +116,12 @@ endif()
 target_compile_definitions(libprotobuf PRIVATE google=rover_opencv_google)
 target_compile_definitions(opencv_dnn PRIVATE google=rover_opencv_google)
 set(OpenCV_LIBS opencv_core opencv_imgproc opencv_imgcodecs opencv_highgui opencv_dnn opencv_objdetect)
+if(RECEIVER_USE_CUDACODEC OR RECEIVER_USE_CUDACODEC_ENCODER)
+  list(APPEND OpenCV_LIBS opencv_cudacodec)
+endif()
 set(OpenCV_INCLUDE_DIRS "${CMAKE_BINARY_DIR}" "${CMAKE_SOURCE_DIR}/third_party/opencv/include")
-foreach(module core imgproc imgcodecs highgui dnn objdetect)
-  list(APPEND OpenCV_INCLUDE_DIRS "${CMAKE_SOURCE_DIR}/third_party/opencv/modules/${module}/include")
+foreach(module IN LISTS OPENCV_MODULES_BUILD)
+  # Public headers can include other enabled modules (e.g. highgui includes
+  # videoio once cudacodec enables it). Include the full dependency closure.
+  list(APPEND OpenCV_INCLUDE_DIRS "${OPENCV_MODULE_${module}_LOCATION}/include")
 endforeach()
